@@ -657,6 +657,10 @@ html.need-lock body>.app,html.need-lock body>.tabbar{visibility:hidden!important
           <button type="button" data-f="현대">현대</button>
           <button type="button" data-f="DB">DB</button>
         </div>
+        <div class="seg small" id="lOrder" style="flex:1 1 150px" aria-label="목록 정렬">
+          <button type="button" data-o="asc" class="on">과거순</button>
+          <button type="button" data-o="desc">최신순</button>
+        </div>
       </div>
     </div>
     <div class="card" id="lStatsCard"></div>
@@ -2966,6 +2970,7 @@ var ChuldoCore = (function () {
         ins: force || (p.ins === 'DB' ? 'DB' : '현대'),
         carNo: p.carNo,
         model: p.model || '',
+        time: normTime(b.time),
         acts: (p.acts || []).slice(),
         accident: !!p.accident,
         jungTasu: !!p.jungTasu,
@@ -3074,10 +3079,46 @@ var ChuldoCore = (function () {
 
   function orderOf(r) { var n = seqOf(r); return n ? n : Infinity; }
 
+  /* 접수 시각(HH:MM) — 수신함 도장·보험사 앱 화면·시트 원본JSON 에서 온 시각.
+     같은 날 안에서 '이른 시각이 위'로 가게 하는 열쇠다. */
+  function normTime(v) {
+    var s = String(v == null ? '' : v).trim();
+    if (!s) return '';
+    var m = /^(\d{1,2})\s*:\s*(\d{1,2})/.exec(s);
+    if (!m) {
+      var d = /^(\d{2})(\d{2})$/.exec(s);      /* 0301 · 1859 처럼 숫자만 온 경우 */
+      if (!d) return '';
+      m = [s, d[1], d[2]];
+    }
+    var h = parseInt(m[1], 10), mi = parseInt(m[2], 10);
+    if (!(h >= 0 && h <= 23 && mi >= 0 && mi <= 59)) return '';
+    return pad2(h) + ':' + pad2(mi);
+  }
+
+  /* 그 기록이 그 날 몇 분쯤인지. 접수 시각이 없으면 저장 시각(ts)이 같은 날일 때만 쓴다. */
+  function timeOf(r) {
+    var t = normTime(r && r.time);
+    return t ? (parseInt(t.slice(0, 2), 10) * 60 + parseInt(t.slice(3, 5), 10)) : -1;
+  }
+  function minuteOf(r) {
+    var t = timeOf(r);
+    if (t >= 0) return t;
+    var ts = Number(r && r.ts) || 0;
+    if (!ts) return Infinity;
+    var d = new Date(ts);
+    if (isNaN(d.getTime())) return Infinity;
+    var ymd = d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+    if (r && r.date && ymd !== r.date) return Infinity;   /* 다른 날 저장한 건은 시각을 모른다 */
+    return d.getHours() * 60 + d.getMinutes();
+  }
+
+  /* 같은 날 안 순서 — ① 손으로 바꾼 순서(seq) ② 접수/저장 시각(빠른 시각이 위) ③ 만든 순서 */
   function sortAsc(a, b) {
     if (a.date !== b.date) return a.date < b.date ? -1 : 1;
     var ao = orderOf(a), bo = orderOf(b);
     if (ao !== bo) return ao < bo ? -1 : 1;
+    var am = minuteOf(a), bm = minuteOf(b);
+    if (am !== bm) return am < bm ? -1 : 1;
     return (Number(a.ts) || 0) - (Number(b.ts) || 0);
   }
 
@@ -3094,6 +3135,42 @@ var ChuldoCore = (function () {
       m = Math.max(m, seqOf(r));
     });
     return m ? m + 1 : 0;
+  }
+
+  /* 새 기록을 그 날의 '시간 과거순' 자리에 끼워 넣는다.
+     · 손으로 순서를 바꾼 적이 없는 날(seq 없음)은 건드리지 않는다 — sortAsc 가 시각으로 정렬한다.
+     · ▲/▼ 로 순서를 정해 둔 날은 그 순서를 그대로 두고, 새 기록만 제 시각 자리에 넣은 뒤
+       그 날 전체를 1..n 으로 다시 매긴다(바뀐 기록을 돌려준다 — 시트에 보낼 대상). */
+  function placeRecord(records, rec) {
+    var list = records || [];
+    if (!rec || !rec.date) return { changed: [], at: 0, count: 0 };
+    var group = list.filter(function (r) { return r && r !== rec && r.date === rec.date; });
+    var ordered = false;
+    group.forEach(function (r) { if (seqOf(r)) ordered = true; });
+    if (!ordered) return { changed: [], at: group.length, count: group.length + 1 };
+    group = group.sort(sortAsc);
+    var km = minuteOf(rec), kts = Number(rec.ts) || 0;
+    var at = group.length;
+    for (var i = 0; i < group.length; i++) {
+      var gm = minuteOf(group[i]);
+      if (gm > km || (gm === km && (Number(group[i].ts) || 0) > kts)) { at = i; break; }
+    }
+    var arr = group.slice();
+    arr.splice(at, 0, rec);
+    var changed = [];
+    arr.forEach(function (r, k) {
+      if (seqOf(r) !== k + 1) { r.seq = k + 1; changed.push(r); }
+    });
+    return { changed: changed, at: at, count: arr.length };
+  }
+
+  /* 그 날 순서를 지금 보이는 순서 그대로 1..n 으로 다시 매긴다 */
+  function renumberDay(records, date) {
+    var changed = [];
+    dayList(records, date).forEach(function (r, k) {
+      if (seqOf(r) !== k + 1) { r.seq = k + 1; changed.push(r); }
+    });
+    return changed;
   }
 
   /* opts.visible — 지금 화면에 보이는 기록 id 목록(배열/Set) 또는 걸러내는 함수.
@@ -3638,6 +3715,7 @@ var ChuldoCore = (function () {
     /* 같은 날짜 안 순서(seq) — 시트에는 전용 열을 만들지 않고 원본JSON 에만 담는다(배포된 코드 그대로 쓸 수 있게).
        순서를 바꾸지 않은 기록은 예전과 똑같은 JSON 이 되도록 넣지 않는다. */
     if (seqOf(r)) raw.seq = seqOf(r);
+    if (normTime(r.time)) raw.time = normTime(r.time);   /* 접수 시각 — 시트를 거쳐 돌아와도 시간 순서 유지 */
     /* 원문 지문 — 수신함에서 온 기록은 지문을 함께 보관해, 시트를 거쳐 돌아온 줄도
        지운 건인지 알아볼 수 있게 한다 */
     if (hashKey(r.srcHash)) raw.srcHash = hashKey(r.srcHash);
@@ -3708,7 +3786,7 @@ var ChuldoCore = (function () {
       model: normalizeModel(r.model || ''),
       acts: Array.isArray(r.acts) ? r.acts.filter(function (a) { return ACTIONS.indexOf(a) >= 0; }) : [],
       jung: !!r.jung, jungTasu: !!r.jungTasu, accident: !!r.accident,
-      memo: String(r.memo || ''), ts: Number(r.ts || 0) || 0,
+      memo: String(r.memo || ''), ts: Number(r.ts || 0) || 0, time: normTime(r.time),
       seq: normSeq(r.seq),
       srcHash: hashKey(r.srcHash),
       updatedAt: Number(r.updatedAt || 0) || 0,
@@ -3737,7 +3815,7 @@ var ChuldoCore = (function () {
       byKey[recKey(r)] = i;
     });
     var added = 0, updated = 0, same = 0, skipped = 0, blocked = 0, newerLocal = [];
-    var blockedIds = [];
+    var blockedIds = [], addedIds = [];
     (cloudRows || []).forEach(function (row) {
       var crec = recordFromSheet(row);
       if (!crec) { skipped++; return; }
@@ -3760,6 +3838,7 @@ var ChuldoCore = (function () {
         if (!crec.id) crec.id = 'c' + now.toString(36) + added.toString(36);
         if (!crec.updatedAt) crec.updatedAt = now;
         out.push(crec);
+        addedIds.push(crec.id);
         byId[String(crec.id)] = out.length - 1;
         byKey[recKey(crec)] = out.length - 1;
         added++;
@@ -3770,6 +3849,9 @@ var ChuldoCore = (function () {
       if (cStamp > lStamp) {
         crec.id = mine.id || crec.id;
         crec.ts = mine.ts || crec.ts || 0;
+        /* 손으로 바꾼 순서(seq)와 접수 시각(time)은 시트에 없으면 폰 것을 지킨다 */
+        if (!seqOf(crec) && seqOf(mine)) crec.seq = seqOf(mine);
+        if (!normTime(crec.time) && normTime(mine.time)) crec.time = normTime(mine.time);
         out[idx] = crec;
         byId[String(crec.id)] = idx;
         byKey[recKey(crec)] = idx;
@@ -3782,7 +3864,7 @@ var ChuldoCore = (function () {
       }
     });
     return { records: out, added: added, updated: updated, same: same, skipped: skipped,
-      blocked: blocked, blockedIds: blockedIds, newerLocal: newerLocal };
+      blocked: blocked, blockedIds: blockedIds, addedIds: addedIds, newerLocal: newerLocal };
   }
 
   /* 보낼 변경 큐 — 같은 기록은 마지막 것만 남긴다 */
@@ -4055,10 +4137,15 @@ var ChuldoCore = (function () {
     csvFor: csvFor,
     monthOf: monthOf,
     sortAsc: sortAsc,
+    normTime: normTime,
+    timeOf: timeOf,
+    minuteOf: minuteOf,
     normSeq: normSeq,
     seqOf: seqOf,
     dayList: dayList,
     nextSeq: nextSeq,
+    placeRecord: placeRecord,
+    renumberDay: renumberDay,
     visibleTest: visibleTest,
     reorderDay: reorderDay,
     daySummary: daySummary,
@@ -4111,11 +4198,11 @@ var ChuldoCore = (function () {
   function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) { storageOK = false; showStorageWarn(); } }
   function lsDel(k) { try { localStorage.removeItem(k); } catch (e) { storageOK = false; showStorageWarn(); } }
 
-  var DATA = { v: 1, settings: { name: '', inbox: {}, lastInbox: null, checked: {}, sheetUrl: '', sheetToken: '', sheetOff: false, lastSyncAt: 0, lastSyncNote: '', prices: null, lastRestoreAt: 0, lastRestoreNote: '' }, records: [] };
+  var DATA = { v: 1, settings: { name: '', inbox: {}, lastInbox: null, checked: {}, sheetUrl: '', sheetToken: '', sheetOff: false, lastSyncAt: 0, lastSyncNote: '', prices: null, lastRestoreAt: 0, lastRestoreNote: '', listOrder: 'asc' }, records: [] };
   var form = { ins: '현대', acts: [], jung: false, jungTasu: false, accident: false };
   var editId = null;
   var BLOCKED = { keys: [] };   /* 🚫 삭제(취소)해서 다시 담지 않을 건 — chuldo_deleted_keys_v1 */
-  var ui = { tab: 'input', listFilter: '', printIns: '현대' };
+  var ui = { tab: 'input', listFilter: '', printIns: '현대', listOrder: 'asc' };
 
   /* ── 날짜 도우미 ── */
   function pad(n) { return (n < 10 ? '0' : '') + n; }
@@ -4159,6 +4246,7 @@ var ChuldoCore = (function () {
           carNo: String(r.carNo || ''), model: r.model || '',
           acts: Array.isArray(r.acts) ? r.acts.filter(function (a) { return ACTIONS.indexOf(a) >= 0; }) : [],
           jung: !!r.jung, jungTasu: !!r.jungTasu, accident: !!r.accident, memo: r.memo || '', ts: r.ts || 0,
+          time: C.normTime(r.time),
           seq: C.normSeq(r.seq),
           srcHash: C.hashKey(r.srcHash),
           updatedAt: r.updatedAt || 0,
@@ -4182,7 +4270,8 @@ var ChuldoCore = (function () {
         lastSyncNote: st.lastSyncNote || '',
         prices: (st.prices && typeof st.prices === 'object') ? C.normPrices(st.prices) : null,
         lastRestoreAt: Number(st.lastRestoreAt || 0) || 0,
-        lastRestoreNote: st.lastRestoreNote || ''
+        lastRestoreNote: st.lastRestoreNote || '',
+        listOrder: st.listOrder === 'desc' ? 'desc' : 'asc'
       };
     } catch (e) { /* 깨진 데이터는 무시 */ }
   }
@@ -4414,11 +4503,13 @@ var ChuldoCore = (function () {
         var nr = {
           id: uid(), ts: now + i, date: rec.date, ins: rec.ins, carNo: rec.carNo,
           model: rec.model, acts: rec.acts, jung: false, jungTasu: !!rec.jungTasu, accident: !!rec.accident, memo: '',
-          seq: C.nextSeq(DATA.records, rec.date),
+          time: rec.time || '',   /* 문자 도장·화면 글자에 찍힌 시각 */
+          seq: 0,
           srcHash: rec.srcHash || '',   /* 원문 지문 — 지운 뒤 날짜가 달라져도 다시 담지 않게 */
           excluded: false, excludedAt: 0
         };
         DATA.records.push(nr);
+        C.placeRecord(DATA.records, nr).changed.forEach(function (x) { if (x !== nr) created.push(x); });
         created.push(nr);
       });
       saveData();
@@ -4699,11 +4790,13 @@ var ChuldoCore = (function () {
     var rec = {
       id: uid(), ts: Date.now(), date: date, ins: ins, carNo: p.carNo,
       model: p.model || '', acts: acts, jung: false, jungTasu: jungTasu, accident: accident, memo: '',
-      seq: C.nextSeq(DATA.records, date),
+      time: String(info.time || (p && p.time) || ''),   /* 화면 글자에 찍힌 접수 시각 */
+      seq: 0,
       srcHash: srcHash,
       excluded: false, excludedAt: 0
     };
     DATA.records.push(rec);
+    C.placeRecord(DATA.records, rec).changed.forEach(function (x) { if (x !== rec) recordChanged(x); });
     recordChanged(rec);
     saveData(); refreshAll(); setTab('input');
     showBanner('', '✅ 자동 등록됨: <b>' + esc(rec.carNo) + '</b> · ' + esc(rec.model || '') + ' · ' +
@@ -5079,6 +5172,18 @@ var ChuldoCore = (function () {
     }).then(function (r) { if (btn) btn.disabled = false; return r; });
   }
 
+  /* 시트에서 새로 들어온 기록을 그 날의 '시간 과거순' 자리에 놓는다.
+     손으로 순서를 바꾼 날(seq 있음)에서만 번호를 다시 매기고, 나머지는 sortAsc 가 시각으로 정렬한다. */
+  function placePulled(ids) {
+    var changed = [];
+    (ids || []).forEach(function (id) {
+      var r = DATA.records.find(function (x) { return String(x.id) === String(id); });
+      if (!r) return;
+      C.placeRecord(DATA.records, r).changed.forEach(function (x) { changed.push(x); });
+    });
+    return changed;
+  }
+
   function pullFromSheet(btn) {
     if (!syncOn()) { showSheetMsg('bad', '먼저 ①에 웹 앱 주소를 넣고 [저장]을 눌러 주세요.'); return Promise.resolve({ ok: false }); }
     if (btn) btn.disabled = true;
@@ -5095,6 +5200,7 @@ var ChuldoCore = (function () {
         saveQueue(q);
       }
       saveData();
+      placePulled(m.addedIds).forEach(function (x) { recordChanged(x); });   /* 새 기록은 제 시각 자리에 */
       refreshAll();
       if (m.blockedIds && m.blockedIds.length) recordDeletedMany(m.blockedIds);   /* 지운 건은 시트에서도 지운다 */
       kickSync();
@@ -5160,6 +5266,7 @@ var ChuldoCore = (function () {
       DATA.settings.lastRestoreNote = '시트 ' + valid + '건 확인 · 새 ' + m.added + ' / 갱신 ' + m.updated +
         (m.blocked ? ' / 지운 건 ' + m.blocked + '건 건너뜀' : '');
       saveData();
+      placePulled(m.addedIds).forEach(function (x) { recordChanged(x); });   /* 새 기록은 제 시각 자리에 */
       refreshAll();
       if (m.blockedIds && m.blockedIds.length) recordDeletedMany(m.blockedIds);   /* 지운 건은 시트에서도 지운다 */
       if (m.added || m.updated) {
@@ -5188,6 +5295,7 @@ var ChuldoCore = (function () {
   function applySheetRows(rows) {
     var m = C.mergePull(DATA.records, rows || [], { now: Date.now(), blocked: BLOCKED.keys });
     DATA.records = m.records;
+    placePulled(m.addedIds).forEach(function (x) { recordChanged(x); });   /* 새 기록은 제 시각 자리에 */
     if (m.newerLocal.length) {
       var q = loadQueue();
       m.newerLocal.forEach(function (r) {
@@ -5311,6 +5419,12 @@ var ChuldoCore = (function () {
     return manualPromise;
   }
 
+  /* 지금 시각을 HH:MM 으로 — 오늘 저장한 건을 '시간 자리'에 놓는 데 쓴다 */
+  function nowHHMM(ms) {
+    var d = new Date(Number(ms) || Date.now());
+    return C.normTime(d.getHours() + ':' + (d.getMinutes() < 10 ? '0' : '') + d.getMinutes());
+  }
+
   /* ── 저장 ── */
   function onSave() {
     var f = readForm();
@@ -5324,25 +5438,34 @@ var ChuldoCore = (function () {
     if (f.accident && !f.acts.length) f.acts = ['견'];   /* 사고는 조치와 별개 — 조치를 더 붙이지 않는다 */
 
     var saved = null;
+    var seqChanged = [];      /* 시간 자리에 끼워 넣으며 번호가 바뀐 기록 — 시트에도 알린다 */
     if (editId) {
       var r = DATA.records.find(function (x) { return x.id === editId; });
       if (r) {
-        /* 날짜를 고치면 그 날 맨 뒤로 — 원래 날의 번호를 그대로 가져가면 순서가 엉킨다 */
+        /* 날짜를 고치면 그 날 '시간 자리'로 — 원래 날의 번호를 그대로 가져가면 순서가 엉킨다 */
         var movedDay = r.date !== f.date;
-        var newSeq = movedDay ? C.nextSeq(DATA.records.filter(function (x) { return x !== r; }), f.date) : r.seq;
+        var oldDate = r.date;
         r.date = f.date; r.ins = f.ins; r.carNo = f.carNo; r.model = f.model;
         r.acts = f.acts; r.jung = f.jung; r.jungTasu = f.jungTasu; r.accident = f.accident; r.memo = f.memo;
-        r.seq = newSeq;
+        if (movedDay) {
+          r.seq = 0;
+          r.time = (f.date === todayStr()) ? nowHHMM() : '';
+          C.renumberDay(DATA.records, oldDate).forEach(function (x) { seqChanged.push(x); });
+          C.placeRecord(DATA.records, r).changed.forEach(function (x) { seqChanged.push(x); });
+        }
         saved = r;
       }
       toast('수정했습니다');
     } else {
+      var nowMs = Date.now();
       saved = {
-        id: uid(), ts: Date.now(), date: f.date, ins: f.ins, carNo: f.carNo, model: f.model,
+        id: uid(), ts: nowMs, date: f.date, ins: f.ins, carNo: f.carNo, model: f.model,
         acts: f.acts, jung: f.jung, jungTasu: f.jungTasu, accident: f.accident, memo: f.memo,
-        seq: C.nextSeq(DATA.records, f.date), excluded: false, excludedAt: 0
+        time: f.date === todayStr(new Date(nowMs)) ? nowHHMM(nowMs) : '',   /* 오늘 건은 지금 시각 자리에 */
+        seq: 0, excluded: false, excludedAt: 0
       };
       DATA.records.push(saved);
+      C.placeRecord(DATA.records, saved).changed.forEach(function (x) { seqChanged.push(x); });   /* 손으로 바꾼 날은 제 시각 자리에 */
       var todayCount = DATA.records.filter(function (x) { return x.date === f.date; }).length;
       var label = f.jung ? '중시동' : (f.jungTasu ? '중타수' : (f.acts.join('·') || '기록'));
       if (f.accident) label += '(사고)';
@@ -5351,7 +5474,8 @@ var ChuldoCore = (function () {
     saveData();
     if (saved) unblockRecords([saved]);   /* 직접 입력·수정한 건은 차단을 풀고 정상 추가 */
     if (saved) recordChanged(saved);
-    if (saved) saveData();
+    seqChanged.forEach(function (x) { if (x !== saved) recordChanged(x); });
+    if (saved || seqChanged.length) saveData();
     clearForm(true);
     $('pasteBox').value = '';
     $('parseInfo').hidden = true;
@@ -5482,7 +5606,9 @@ var ChuldoCore = (function () {
       var html = '<p class="note" style="margin:12px 2px 0">↕️ 같은 날짜 안 순서는 <b>▲</b>·<b>▼</b> 로 바꿉니다.' +
         (filter ? ' 필터(<b>' + esc(filter) + '</b>)를 켜 둔 채로도 <b>화면에 보이는 그 날 기록끼리</b> 자리를 바꿉니다.' : '') +
         ' 바꾼 순서 그대로 <b>A4 인쇄</b>와 <b>시트 백업</b>에 남습니다.</p>';
-      Object.keys(byDate).sort().reverse().forEach(function (d) {
+      var dayKeys = Object.keys(byDate).sort();
+      if (ui.listOrder !== 'asc') dayKeys.reverse();   /* 기본은 과거순 — 1일이 위, 말일이 아래 */
+      dayKeys.forEach(function (d) {
         var day = parseInt(d.slice(8, 10), 10);
         var rowsD = byDate[d];
         var activeN = rowsD.filter(function (r) { return !r.excluded; }).length;
@@ -6212,7 +6338,7 @@ var ChuldoCore = (function () {
   function exportJSON() {
     var payload = {
       app: '출동일지', v: 1, exportedAt: new Date().toISOString(),
-      settings: DATA.settings, records: DATA.records,
+      settings: DATA.settings, records: DATA.records.slice().sort(C.sortAsc),   /* 과거순으로 내보낸다 */
       deletedKeys: BLOCKED.keys.slice()   /* 🚫 다시 담지 않을 건 */
     };
     download('출동일지_백업_' + todayStr() + '.json', JSON.stringify(payload, null, 1), 'application/json');
@@ -6234,6 +6360,7 @@ var ChuldoCore = (function () {
           carNo: String(r.carNo), model: r.model || '',
           acts: Array.isArray(r.acts) ? r.acts.filter(function (a) { return ACTIONS.indexOf(a) >= 0; }) : [],
           jung: !!r.jung, jungTasu: !!r.jungTasu, accident: !!r.accident, memo: r.memo || '', ts: r.ts || 0,
+          time: C.normTime(r.time),
           seq: C.normSeq(r.seq),
           srcHash: C.hashKey(r.srcHash),
           updatedAt: r.updatedAt || 0,
@@ -6500,6 +6627,18 @@ var ChuldoCore = (function () {
     /* 시트에 새 기록이 있으면 조용히 받아 온다 (목록·통계 / 인쇄 탭) */
     if (tab === 'list' || tab === 'print') autoSheetSync('tab');
     window.scrollTo({ top: 0, behavior: 'auto' });
+  }
+
+  /* 목록 날짜 블록 순서 — 과거순(1일→말일, 기본) / 최신순(말일→1일) */
+  function setListOrder(o) {
+    ui.listOrder = o === 'desc' ? 'desc' : 'asc';
+    DATA.settings.listOrder = ui.listOrder;
+    saveData();
+    var box = $('lOrder');
+    if (box) Array.prototype.forEach.call(box.children, function (x) {
+      x.classList.toggle('on', x.getAttribute('data-o') === ui.listOrder);
+    });
+    renderList();
   }
 
   function refreshAll() {
@@ -6775,6 +6914,10 @@ var ChuldoCore = (function () {
       if (b.id === 'btnPriceSave') savePrices();
       else if (b.id === 'btnPriceReset') resetPrices();
     });
+    $('lOrder').addEventListener('click', function (e) {
+      var b = e.target.closest('button'); if (!b) return;
+      setListOrder(b.getAttribute('data-o'));
+    });
     $('lFilter').addEventListener('click', function (e) {
       var b = e.target.closest('button'); if (!b) return;
       ui.listFilter = b.getAttribute('data-f') || '';
@@ -6902,6 +7045,10 @@ var ChuldoCore = (function () {
     $('lMonth').value = monthNow();
     $('pMonth').value = monthNow();
     $('pName').value = DATA.settings.name;
+    ui.listOrder = DATA.settings.listOrder === 'desc' ? 'desc' : 'asc';   /* 기본 과거순 */
+    Array.prototype.forEach.call($('lOrder').children, function (x) {
+      x.classList.toggle('on', x.getAttribute('data-o') === ui.listOrder);
+    });
     coverSync();                      /* 이번 달 표지로 편집칸을 채운다 */
     initPurgeInputs();
     PURGE_UNDO = loadPurgeUndo();
@@ -6929,6 +7076,7 @@ var ChuldoCore = (function () {
     get data() { return DATA; },
     get form() { return form; },
     save: onSave, setTab: setTab, renderList: renderList, renderPrint: renderPrint,
+    setListOrder: setListOrder, get listOrder() { return ui.listOrder; },
     parse: runParse, clear: clearForm, readForm: readForm, todayStr: todayStr,
     importInboxText: addInboxRecords, autoRegister: autoRegisterFromUrl, hideBanner: hideBanner,
     importJson: importJSON,
