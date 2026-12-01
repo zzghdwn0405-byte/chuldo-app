@@ -893,7 +893,7 @@ html.need-lock body>.app,html.need-lock body>.tabbar{visibility:hidden!important
         <pre class="code" id="macroTxtScreen">===CHULDO===
 {화면글자}</pre>
       </div>
-      <p class="note">현대해상 앱(<b>고장출동업무처리</b>)과 DB손해보험 앱(<b>긴급출동 상세정보</b>) 화면을 모두 읽습니다. 현대는 <b>접수일시·차량번호·차명·요청장소·출동사유</b>, DB는 <b>접수일시·차량정보·요청내용·고객위치</b>를 가져오고, 날짜는 파일에 쓴 시각이 아니라 화면에 찍힌 <b>접수일시</b>를 씁니다.</p>
+      <p class="note">이 파일을 앱으로 불러오지 않고 <b>HTTP POST</b>로 시트 웹 앱 주소(<code>…/exec</code>)에 화면 글자를 그대로 보내도 됩니다 — 시트 코드가 화면 글자를 직접 읽어 그 달 탭에 바로 한 줄로 넣습니다(<b>같은 화면을 여러 번 보내도 줄이 늘지 않습니다</b>).<br>현대해상 앱(<b>고장출동업무처리</b>)과 DB손해보험 앱(<b>긴급출동 상세정보</b>) 화면을 모두 읽습니다. 현대는 <b>접수일시·차량번호·차명·요청장소·출동사유</b>, DB는 <b>접수일시·차량정보·요청내용·고객위치</b>를 가져오고, 날짜는 파일에 쓴 시각이 아니라 화면에 찍힌 <b>접수일시</b>를 씁니다.</p>
     </div>
 
     <div class="macro-sec">
@@ -1039,6 +1039,8 @@ function doPost(e) {
         rows: body.row ? [body.row] : (body.rows || []),
         deletes: body.deletes || []
       });
+    } else if (action === 'screen') {
+      res = applyScreenText_(body.raw);
     } else if (action === 'delete' || action === 'deletemany') {
       res = applyChanges_({ deletes: body.ids ? body.ids : (body.deletes || [body.id]) });
     } else if (action === 'syncall' || action === 'replaceall') {
@@ -1054,6 +1056,7 @@ function doPost(e) {
       ok: true, action: action, sheet: SHEET_NAME, tabs: res.tabs || dataSheetNames_(),
       count: res.count, added: res.added || 0, updated: res.updated || 0,
       deleted: res.deleted || 0, moved: res.moved || 0,
+      saved: res.saved || null,
       at: new Date().toISOString()
     });
   } catch (err) {
@@ -1068,12 +1071,23 @@ function doPost(e) {
 function parseBody_(e) {
   var raw = '';
   try { raw = (e && e.postData && e.postData.contents) || ''; } catch (ignore) {}
+  var p0 = (e && e.parameter) || {};
+  var qtoken = (p0 && p0.token) || '';
   if (raw) {
-    try {
-      return JSON.parse(raw);
-    } catch (err) {
-      throw new Error('보낸 내용을 읽지 못했습니다 (JSON 아님)');
+    var txt = String(raw);
+    var obj = null;
+    try { obj = JSON.parse(txt); } catch (err) { obj = null; }
+    if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+      if (!obj.token) obj.token = qtoken;
+      return obj;
     }
+    /* JSON 글자 하나로 온 경우(양끝 따옴표)도 그 안의 글자를 쓴다 */
+    if (typeof obj === 'string' && obj.replace(/\s+/g, '')) {
+      return { action: 'screen', raw: obj, token: qtoken };
+    }
+    /* JSON 이 아니면 보험사 앱 화면 글자 —
+       매크로드로이드가 '화면 텍스트 전체 읽기' 결과를 HTTP POST (text/plain) 로 보낼 때 온다 */
+    return { action: 'screen', raw: txt, token: qtoken };
   }
   /* 본문이 없으면 주소의 ?action=...&row=... 형태도 받아 줍니다 */
   var p = (e && e.parameter) || {};
@@ -1081,6 +1095,522 @@ function parseBody_(e) {
     try { return { action: p.action || 'upsert', row: JSON.parse(p.row), token: p.token }; } catch (err) {}
   }
   return { action: p.action || 'ping', token: p.token };
+}
+
+/* ─────────── 보험사 앱 화면 글자 → 시트 한 줄 ───────────
+   매크로드로이드 '화면 텍스트 전체 읽기' 결과를 HTTP POST (text/plain) 로 이 웹 앱에
+   그대로 보내면, 현대해상·DB손해보험 앱 화면에서 접수일시·차량번호·차명·조치·위치를
+   골라 내 그 달 탭에 한 줄로 넣는다. 같은 화면을 여러 번 보내도 줄이 늘지 않는다. */
+
+var GS_ACTIONS = ['구', '견', '방', '타/교', '타/공', '타/수', '잠', '급', '응', '스캔', '현출', '제휴'];
+
+/* 요청내용 → 조치사항. 긴 말이 먼저 걸리도록 길이순으로 정렬해 쓴다(앱과 같은 표). */
+var GS_KEYWORDS = [
+  ['타이어교체', '타/교'], ['타이어 교체', '타/교'], ['타이어교환', '타/교'], ['타이어 교환', '타/교'],
+  ['타이어공기압', '타/공'], ['타이어 공기압', '타/공'], ['공기압', '타/공'],
+  ['타이어수리', '타/수'], ['타이어 수리', '타/수'], ['타이어펑크', '타/수'], ['타이어 펑크', '타/수'],
+  ['펑크', '타/수'], ['지렁이', '타/수'], ['스페어타이어', '타/교'], ['스페어', '타/교'],
+  ['배터리충전', '방'], ['밧데리충전', '방'], ['배터리', '방'], ['밧데리', '방'], ['방전', '방'], ['점프', '방'],
+  ['긴급견인', '견'], ['견인', '견'],
+  ['구난', '구'], ['구조', '구'],
+  ['잠금해제', '잠'], ['잠금', '잠'], ['개문', '잠'],
+  ['비상급유', '급'], ['급유', '급'], ['기름', '급'],
+  ['응급조치', '응'], ['응급', '응'],
+  ['스캔', '스캔'], ['점검', '스캔'],
+  ['현장출동', '현출'], ['현출', '현출'],
+  ['제휴', '제휴'],
+  ['타이어', '타/교']
+].sort(function (a, b) { return b[0].length - a[0].length; });
+
+/* 차종에서 빼는 연료·트림 낱말 (앱과 같은 표) */
+var GS_TRIM = ['TGDI', 'GDI', 'CRDI', 'TDI', 'MPI', 'CVVT', 'LPi', 'LPI', 'LPE', 'LPG', 'HEV', 'PHEV', 'EV',
+  '디젤', '가솔린', '휘발유', '전기', '하이브리드', '터보', '터보차저', '오토', '자동', '수동', 'AWD', '2WD', '4WD', 'T'];
+
+/* 긴 차명 축약 (앱과 같은 표) */
+var GS_MODEL_SHORT = [
+  ['트레일블레이저', '트블'],
+  ['렉스턴스포츠칸', '렉스턴'], ['렉스턴스포츠', '렉스턴'],
+  ['코란도투리스모', '코란도'], ['코란도스포츠', '코란도'],
+  ['카니발하이리무진', '카니발'], ['그랜드카니발', '카니발'],
+  ['스타렉스리무진', '스타렉스'], ['그랜드스타렉스', '스타렉스'],
+  ['싼타페더프라임', '싼타페'], ['스포티지더볼드', '스포티지'], ['모하비더마스터', '모하비'],
+  ['티볼리에어', '티볼리'], ['맥스크루즈', '맥스'],
+  ['베라크루즈', '베라'], ['팰리세이드', '팰리'], ['펠리세이드', '팰리'], ['펠리', '팰리'],
+  ['포터2', '포터'], ['봉고3', '봉고']
+];
+
+var GS_MODEL_TAIL = ['하이리무진', '투리스모', '스포츠칸', '더마스터', '더볼드', '더프라임',
+  '프리미어', '롱레인지', '초장축', '뉴라이즈', '리무진', '스포츠', '장축', '단축', '에어', '크루즈', '카고', '세대', '인승'];
+var GS_MODEL_TAIL_LATIN = ['PREMIER', 'SPORTS', 'SPORT', 'LONG', 'PLUS', 'NEO'];
+
+function gsPad2_(n) { return (n < 10 ? '0' : '') + n; }
+
+function gsToday_() {
+  return Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+}
+
+/* '[txt_autoNo]: 67가8241' → '67가8241' (같은 항목이 여러 번이면 마지막 비어 있지 않은 값) */
+function gsTag_(text, tag) {
+  var re = new RegExp('^[ \\t]*\\[' + tag + '\\][ \\t]*:[ \\t]*(.*)$', 'gm');
+  var s = String(text == null ? '' : text);
+  var m, out = '';
+  while ((m = re.exec(s))) {
+    var v = String(m[1] || '').trim();
+    if (v) out = v;
+  }
+  return out;
+}
+
+/* 화면 글자 → 줄 목록. 항목 ID([index:56] 등)를 떼고 값만 남긴다.
+   매크로가 붙이는 날짜 도장 줄([2026-12-1 14:7])은 값이 아니므로 뺀다. */
+function gsScreenLines_(text) {
+  var src = String(text == null ? '' : text).split('\n');
+  var out = [];
+  for (var i = 0; i < src.length; i++) {
+    var ln = src[i];
+    if (/^[ \t]*\[[ \t]*\d{4}[ \t]*-[ \t]*\d{1,2}[ \t]*-[ \t]*\d{1,2}[ T]+\d{1,2}[ \t]*:[ \t]*\d{1,2}[ \t]*\][ \t]*$/.test(ln)) continue;
+    var m = /^[ \t]*\[[^\]]*\][ \t]*:[ \t]?(.*)$/.exec(ln);
+    out.push((m ? m[1] : ln).replace(/\s+$/, ''));
+  }
+  return out;
+}
+
+/* '2026-12-01 14:07:27' · '2026.12.01 18:59' → { date:'2026-12-01', time:'14:07' } */
+function gsDt_(v) {
+  var m = /(\d{4})\s*[-.\/]\s*(\d{1,2})\s*[-.\/]\s*(\d{1,2})(?:[Tt\s]+(\d{1,2})\s*:\s*(\d{1,2}))?/.exec(String(v == null ? '' : v));
+  if (!m) return null;
+  var mo = parseInt(m[2], 10), d = parseInt(m[3], 10);
+  if (!(mo >= 1 && mo <= 12 && d >= 1 && d <= 31)) return null;
+  return {
+    date: m[1] + '-' + gsPad2_(mo) + '-' + gsPad2_(d),
+    time: m[4] != null ? gsPad2_(parseInt(m[4], 10)) + ':' + gsPad2_(parseInt(m[5], 10)) : ''
+  };
+}
+
+/* 연도가 없는 '12-01' — 올해로 채우되 아직 오지 않은 날(연말에 본 1월 화면)이면 지난해 */
+function gsYearFor_(mo, d) {
+  var now = new Date();
+  var made = new Date(now.getFullYear(), mo - 1, d);
+  var today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  return made.getTime() - today.getTime() > 24 * 3600 * 1000 ? now.getFullYear() - 1 : now.getFullYear();
+}
+
+function gsCarNo_(s) {
+  var d = String(s == null ? '' : s).replace(/[^0-9]/g, '');
+  return d.length >= 4 ? d.slice(-4) : d;
+}
+
+/* ── 차종 정리: 배기량·연료·트림 꼬리표를 떼고 긴 이름만 짧게 (앱 normalizeModel 과 같다) ── */
+function gsModel_(raw) {
+  var s = String(raw == null ? '' : raw).trim();
+  if (!s) return '';
+  var orig = s;
+  var i, k;
+  s = s.replace(/[（(][^)）]*[)）]/g, ' ');
+  s = s.replace(/\d+(?:\.\d+)?\s*톤/g, ' ');
+  s = s.replace(/\d+\s*\.\s*\d+/g, ' ');
+  var toks = s.split(/\s+/);
+  var words = [];
+  for (i = 0; i < toks.length; i++) {
+    var tok = toks[i];
+    if (!tok) continue;
+    var changed = true;
+    while (changed) {
+      changed = false;
+      for (k = 0; k < GS_TRIM.length; k++) {
+        var w = GS_TRIM[k];
+        var head = tok.slice(0, tok.length - w.length);
+        var okT = w !== 'T' || /[가-힣]/.test(head);
+        if (okT && tok.length > w.length + 1 && tok.slice(-w.length).toUpperCase() === w.toUpperCase()) {
+          tok = tok.slice(0, tok.length - w.length);
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (!tok) continue;
+    words.push(tok);
+  }
+  var kept = [];
+  for (i = 0; i < words.length; i++) {
+    var up = words[i].toUpperCase(), drop = false;
+    for (k = 0; k < GS_TRIM.length; k++) if (GS_TRIM[k].toUpperCase() === up) drop = true;
+    if (!drop) kept.push(words[i]);
+  }
+  var res = kept.join(' ').replace(/\s+/g, ' ').trim();
+  res = res.replace(/[ⅠⅡⅢⅣⅤⅥ]+$/, '').trim();
+  return gsShortModel_(res || orig.trim());
+}
+
+function gsShortModel_(raw) {
+  var s = String(raw == null ? '' : raw).replace(/\s+/g, ' ').trim();
+  if (!s) return '';
+  var flat = s.replace(/\s+/g, '');
+  var up = flat.toUpperCase();
+  var i;
+  for (i = 0; i < GS_MODEL_SHORT.length; i++) {
+    if (GS_MODEL_SHORT[i][0].toUpperCase() === up) return GS_MODEL_SHORT[i][1];
+  }
+  var out = flat;
+  var heads = ['그랜드', '올뉴', '더뉴', '뉴'];
+  for (i = 0; i < heads.length; i++) {
+    var h = heads[i];
+    if (out.indexOf(h) === 0 && out.length > h.length + 1) { out = out.slice(h.length); break; }
+  }
+  var changed = true;
+  while (changed) {
+    changed = false;
+    for (i = 0; i < GS_MODEL_TAIL.length; i++) {
+      var w = GS_MODEL_TAIL[i];
+      if (out.length > w.length + 1 && out.slice(-w.length) === w) { out = out.slice(0, out.length - w.length); changed = true; break; }
+    }
+    if (changed) continue;
+    for (i = 0; i < GS_MODEL_TAIL_LATIN.length; i++) {
+      var lw = GS_MODEL_TAIL_LATIN[i];
+      if (out.length > lw.length + 1 && out.slice(-lw.length).toUpperCase() === lw) { out = out.slice(0, out.length - lw.length); changed = true; break; }
+    }
+    if (changed) continue;
+    var rm = out.match(/^(.+?)[ⅠⅡⅢⅣⅤⅥ]+$/);
+    if (rm && rm[1].length >= 2) { out = rm[1]; changed = true; }
+  }
+  out = out.replace(/^([가-힣]{2,})\d+(?:세대|인승)$/, '$1');
+  out = out.replace(/^([가-힣]{2,})[A-Za-z]{1,3}\d{0,3}$/, '$1');
+  out = out.replace(/^([가-힣]{2,})\d+$/, '$1');
+  return out.length >= 2 ? out : flat;
+}
+
+/* 요청내용 → 조치 한 개 (앱과 같은 단일 선택 규칙) */
+function gsOneAct_(list) {
+  var found = [];
+  var i;
+  for (i = 0; i < list.length; i++) if (GS_ACTIONS.indexOf(list[i]) >= 0) found.push(list[i]);
+  if (!found.length) return [];
+  found.sort(function (a, b) { return GS_ACTIONS.indexOf(a) - GS_ACTIONS.indexOf(b); });
+  return [found[0]];
+}
+
+function gsActs_(text) {
+  var s = String(text == null ? '' : text);
+  if (!s.replace(/\s+/g, '')) return [];
+  var found = [];
+  for (var i = 0; i < GS_KEYWORDS.length; i++) {
+    var kw = GS_KEYWORDS[i][0], act = GS_KEYWORDS[i][1], hit = false;
+    while (s.indexOf(kw) >= 0) { hit = true; s = s.split(kw).join(' '); }
+    if (hit && found.indexOf(act) < 0) found.push(act);
+  }
+  return gsOneAct_(found);
+}
+
+function gsIsHyundai_(text) {
+  return /\[txt_mvoRcpNo\]|\[txt_autoNo\]|고장출동업무처리/.test(String(text == null ? '' : text));
+}
+
+function gsIsDbScreen_(text) {
+  return /긴급출동\s*상세정보|프로미카오토케어|출동요원정보/.test(String(text == null ? '' : text));
+}
+
+/* 현대해상 앱 화면 한 장 */
+function gsParseHyundai_(text) {
+  var s = String(text == null ? '' : text);
+  var carRaw = gsTag_(s, 'txt_autoNo');
+  var modelRaw = gsTag_(s, 'txt_autoTypNm');
+  var yr = gsTag_(s, 'txt_autoYrtyCd');
+  if (yr) modelRaw = String(modelRaw).split(yr).join(' ').trim();
+  var reqRaw = gsTag_(s, 'txt_mvoCause');
+  var place = gsTag_(s, 'txt_mvoAddr').replace(/^(?:[（(\[][^)）\]]*[)）\]]\s*)+/, '').trim();
+
+  var dt = gsDt_(gsTag_(s, 'btn_reqDate'));
+  if (!dt) {
+    var m = /^\s*(\d{1,2})\s*[-.\/]\s*(\d{1,2})\s+(\d{1,2})\s*:\s*(\d{1,2})/.exec(gsTag_(s, 'txt_mvoRcpDate'));
+    if (m) {
+      var mo = parseInt(m[1], 10), d = parseInt(m[2], 10);
+      if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
+        dt = {
+          date: String(gsYearFor_(mo, d)) + '-' + gsPad2_(mo) + '-' + gsPad2_(d),
+          time: gsPad2_(parseInt(m[3], 10)) + ':' + gsPad2_(parseInt(m[4], 10))
+        };
+      }
+    }
+  }
+  if (!dt) {
+    /* 시각 없이 '12-01' 만 있는 경우 */
+    var m2 = /^\s*(\d{1,2})\s*[-.\/]\s*(\d{1,2})\s*$/.exec(gsTag_(s, 'txt_mvoRcpDate'));
+    if (m2) {
+      var mo2 = parseInt(m2[1], 10), d2 = parseInt(m2[2], 10);
+      if (mo2 >= 1 && mo2 <= 12 && d2 >= 1 && d2 <= 31) {
+        dt = { date: String(gsYearFor_(mo2, d2)) + '-' + gsPad2_(mo2) + '-' + gsPad2_(d2), time: '' };
+      }
+    }
+  }
+
+  var carNo = gsCarNo_(String(carRaw).split('[')[0].split(/[\s,]/)[0]);
+  if (!carNo) {
+    var plate = /(\d{2,3})\s*[가-힣]\s*(\d{4})/.exec(s);
+    if (plate) carNo = plate[2];
+  }
+  if (!carNo) return null;
+  return {
+    ins: '현대', carNo: carNo, model: gsModel_(modelRaw), reqRaw: reqRaw, note: place,
+    date: dt ? dt.date : '', time: dt ? dt.time : ''
+  };
+}
+
+/* 화면에서 라벨 바로 뒤의 값을 찾을 때, 값이 아니라 다음 항목 이름이면 넘긴다 */
+var GS_DB_LABELS = ['차량정보', '요청내용', '전달사항', '고객위치', 'GPS', '예상거리', '예상시간',
+  '통행료(예상)', '자세한 위치보기', '접수정보', '보험종목', '특약내용', '부가정보', '접수채널',
+  '출동요원정보', '출동요원', '전화번호', '만족도', '결과보기', '문자', '전화', '고객명',
+  '접수', '배당확인', '출발보고', '현장도착', '출동완료'];
+
+/* DB손해보험 앱 화면 한 장 */
+function gsParseDb_(text) {
+  var lines = gsScreenLines_(text);
+  var i, j;
+  var from = 0;
+  for (i = 0; i < lines.length; i++) {
+    if (/긴급출동\s*상세정보/.test(lines[i])) { from = i; break; }
+  }
+
+  /* 접수일시 — 화면 제목 뒤 첫 '2026.12.01 18:59' */
+  var dt = null;
+  for (i = from; i < lines.length && !dt; i++) {
+    var t = String(lines[i]).trim();
+    if (!t) continue;
+    var dm = /^(\d{4})\s*[.\-\/]\s*(\d{1,2})\s*[.\-\/]\s*(\d{1,2})\s+(\d{1,2})\s*:\s*(\d{1,2})/.exec(t);
+    if (!dm) continue;
+    var mo = parseInt(dm[2], 10), d = parseInt(dm[3], 10);
+    if (!(mo >= 1 && mo <= 12 && d >= 1 && d <= 31)) continue;
+    dt = { date: dm[1] + '-' + gsPad2_(mo) + '-' + gsPad2_(d), time: gsPad2_(parseInt(dm[4], 10)) + ':' + gsPad2_(parseInt(dm[5], 10)) };
+  }
+
+  /* 차량정보 — '58가9954(2010)' 번호판 줄과 그 직전 비어 있지 않은 줄(차종) */
+  var carNo = '', modelRaw = '';
+  var sec = -1;
+  for (i = from; i < lines.length; i++) {
+    if (String(lines[i]).trim() === '차량정보') { sec = i; break; }
+  }
+  for (i = (sec >= 0 ? sec + 1 : from); i < lines.length; i++) {
+    var v = String(lines[i]).trim();
+    if (!v) continue;
+    if (sec >= 0 && i - sec > 8) break;
+    var pm = /^(\d{2,3}\s*[가-힣]\s*\d{4})(?:\s*[（(]\s*\d{2,4}\s*[)）])?$/.exec(v);
+    if (!pm) continue;
+    carNo = gsCarNo_(pm[1]);
+    for (j = i - 1; j > (sec >= 0 ? sec : -1); j--) {
+      var pv = String(lines[j]).trim();
+      if (!pv) continue;
+      if (pv === '차량정보' || pv === '차종' || /^\d{2,3}\s*[가-힣]\s*\d{4}$/.test(pv)) break;
+      modelRaw = pv;
+      break;
+    }
+    break;
+  }
+  if (!carNo) return null;
+
+  /* 라벨 다음의 비어 있지 않은 줄 — 요청내용(조치)·고객위치(장소) */
+  var reqRaw = '', place = '';
+  for (i = 0; i < 2; i++) {
+    var re = i === 0 ? /^요청\s*내용/ : /^고객\s*위치/;
+    for (j = from; j < lines.length; j++) {
+      if (!re.test(String(lines[j]).trim())) continue;
+      for (var b = j + 1; b < lines.length; b++) {
+        var bv = String(lines[b]).trim();
+        if (!bv) continue;
+        var val = GS_DB_LABELS.indexOf(bv) >= 0 ? '' : bv;
+        if (i === 0) reqRaw = val; else place = val;
+        break;
+      }
+      break;
+    }
+  }
+
+  return {
+    ins: 'DB', carNo: carNo, model: gsModel_(modelRaw), reqRaw: reqRaw, note: place,
+    date: dt ? dt.date : '', time: dt ? dt.time : ''
+  };
+}
+
+/* 화면 한 덩어리 → 기록(조치·사고·중타수까지 채운다). 화면이 아니면 null */
+function gsRecord_(rec) {
+  if (!rec || !rec.carNo) return null;
+  var req = String(rec.reqRaw || '');
+  var acts = gsActs_(req);
+  var accident = /사고\s*견인|사고/.test(req);
+  var tasu = /중\s*타\s*수|중형\s*타이어|대형\s*타이어/.test(req);
+  if (tasu) { acts = []; accident = false; }
+  else if (accident && !acts.length) acts = ['견'];
+  rec.acts = acts;
+  rec.accident = accident;
+  rec.jungTasu = tasu;
+  if (!rec.date) rec.date = gsToday_();
+  return rec;
+}
+
+/* 한 덩어리에 화면이 여러 장이면 화면이 바뀌는 줄에서 끊는다 */
+function gsSplitScreens_(lines) {
+  var out = [];
+  var cur = [];
+  function hasValue(list) {
+    for (var i = 0; i < list.length; i++) if (/^\s*\[[^\]]*\]\s*:\s*\S/.test(list[i])) return true;
+    return false;
+  }
+  function flush() {
+    if (cur.length) { out.push(cur.join('\n')); cur = []; }
+  }
+  for (var i = 0; i < lines.length; i++) {
+    var t = String(lines[i]);
+    var top = /^\s*\[\s*grp_auth01\s*\]/.test(t);
+    var dbt = /^\s*\[\s*index\s*:\s*\d+\s*\]\s*:\s*긴급출동\s*상세정보/.test(t);
+    if ((top || dbt) && hasValue(cur)) flush();
+    cur.push(t);
+  }
+  flush();
+  return out;
+}
+
+/* 화면 글자 한 덩어리(또는 ===CHULDO=== 로 묶인 여러 덩어리) → 기록 목록 */
+function parseScreenText_(raw) {
+  var text = String(raw == null ? '' : raw).replace(/\r\n?/g, '\n').replace(/^\uFEFF/, '');
+  var lines = text.split('\n');
+  var blocks = [], cur = [];
+  for (var i = 0; i < lines.length; i++) {
+    if (/^[ \t]*={3,}[ \t]*CHULDO[ \t]*={3,}[ \t]*$/i.test(lines[i])) {
+      if (cur.length) { blocks.push(cur); cur = []; }
+      continue;
+    }
+    cur.push(lines[i]);
+  }
+  if (cur.length) blocks.push(cur);
+
+  var out = [], seen = {};
+  for (var b = 0; b < blocks.length; b++) {
+    var parts = gsSplitScreens_(blocks[b]);
+    for (var p = 0; p < parts.length; p++) {
+      var chunk = parts[p];
+      var rec = null;
+      if (gsIsHyundai_(chunk)) rec = gsParseHyundai_(chunk);
+      if (!rec && gsIsDbScreen_(chunk)) rec = gsParseDb_(chunk);
+      rec = gsRecord_(rec);
+      if (!rec) continue;
+      var key = rec.ins + '|' + rec.date + '|' + rec.carNo;
+      if (seen[key]) continue;
+      seen[key] = true;
+      out.push(rec);
+    }
+  }
+  return out;
+}
+
+/* 화면 값으로 만드는 결정적 id — 같은 화면을 여러 번 보내도 같은 id */
+function gsScreenId_(rec) {
+  var d = String(rec.date || '').replace(/[^0-9]/g, '');
+  var t = String(rec.time || '').replace(/[^0-9]/g, '');
+  var car = String(rec.carNo || '').replace(/[^0-9A-Za-z]/g, '');
+  var co = rec.ins === 'DB' ? 'DB' : 'HD';
+  return 'scr_' + (d || 'x') + (t ? '_' + t : '') + '_' + (car || 'x') + '_' + co;
+}
+
+/* 시트 줄에 적힌 기록 시각(ms) — 원본JSON 의 updatedAt/ts, 없으면 수정시각 칸 */
+function gsRowStampMs_(row) {
+  var raw = String((row && row['원본JSON']) || '');
+  if (raw) {
+    try {
+      var d = JSON.parse(raw);
+      var v = Number((d && (d.updatedAt || d.ts)) || 0);
+      if (v) return v;
+    } catch (ignore) {}
+  }
+  var s = String((row && row['수정시각']) || '').trim();
+  if (s) {
+    var t = new Date(s).getTime();
+    if (!isNaN(t)) return t;
+  }
+  return 0;
+}
+
+/* 같은 건이 이미 시트에 있는지 — ① 같은 id ② 앱이 문자로 먼저 담은 같은 건(보험사·날짜·차번 + 3시간 안) */
+function gsFindScreenRow_(list, rec) {
+  var id = gsScreenId_(rec);
+  var i;
+  for (i = 0; i < (list || []).length; i++) {
+    if (String(list[i].id || '') === id) return list[i];
+  }
+  if (!rec.time) return null;
+  var mt = /^(\d{1,2}):(\d{1,2})$/.exec(String(rec.time));
+  if (!mt) return null;
+  var want = parseInt(mt[1], 10) * 60 + parseInt(mt[2], 10);
+  var wantIns = rec.ins === 'DB' ? 'DB' : '현대';
+  for (i = 0; i < list.length; i++) {
+    var r = list[i];
+    if (String(r['보험사'] || '') !== wantIns) continue;
+    if (String(r['날짜'] || '') !== rec.date) continue;
+    if (String(r['차번'] || '') !== rec.carNo) continue;
+    var ms = gsRowStampMs_(r);
+    if (!ms) continue;
+    var dm = new Date(ms);
+    var mins = parseInt(Utilities.formatDate(dm, Session.getScriptTimeZone(), 'HH'), 10) * 60 +
+      parseInt(Utilities.formatDate(dm, Session.getScriptTimeZone(), 'mm'), 10);
+    if (Math.abs(mins - want) <= 180) return r;
+  }
+  return null;
+}
+
+/* 기록 하나 → 시트 한 줄 (HEADERS 와 같은 열쇠 + 앱이 되살릴 원본JSON) */
+function gsScreenRow_(rec, old) {
+  var now = Date.now();
+  var base = null;
+  if (old) {
+    try { base = JSON.parse(String(old['원본JSON'] || '')); } catch (ignore) { base = null; }
+  }
+  if (!base || typeof base !== 'object') base = {};
+  var id = String((old && old.id) || '') || gsScreenId_(rec);
+  var memo = String(rec.note || base.memo || '');
+  var raw = {
+    id: id, date: rec.date, ins: rec.ins, carNo: rec.carNo, model: rec.model,
+    acts: rec.acts || [], jung: false, jungTasu: !!rec.jungTasu, accident: !!rec.accident,
+    memo: memo, ts: Number(base.ts || 0) || now, updatedAt: now
+  };
+  if (base.seq != null) raw.seq = base.seq;
+  if (base.srcHash) raw.srcHash = String(base.srcHash);
+  if (base.excluded) { raw.excluded = true; raw.excludedAt = Number(base.excludedAt || 0) || now; }
+
+  var memoCell = (rec.jungTasu ? '중타수' : '') + (rec.jungTasu && memo ? ' ' : '') + memo;
+  return {
+    id: id,
+    '보험사': rec.ins === 'DB' ? 'DB' : '현대',
+    '날짜': rec.date,
+    '차번': rec.carNo,
+    '차종': rec.model,
+    '조치사항': (rec.acts || []).join(' '),
+    '중시동': '',
+    '사고견인(사)': rec.accident ? 'O' : '',
+    '기타(입고지)': memoCell,
+    '이관/취소': base.excluded ? 'O' : '',
+    '수정시각': new Date(now).toISOString(),
+    '원본JSON': JSON.stringify(raw)
+  };
+}
+
+/* 화면 글자 → 그 달 탭에 저장 (doPost 의 action 'screen') */
+function applyScreenText_(raw) {
+  var recs = parseScreenText_(raw);
+  var ss = ss_();
+  var existing = rowsToObjects_(readAllRows_(ss));
+  var rows = [], saved = [], seen = {};
+  for (var i = 0; i < recs.length; i++) {
+    var rec = recs[i];
+    var row = gsScreenRow_(rec, gsFindScreenRow_(existing, rec));
+    var key = String(row.id);
+    if (seen[key]) continue;
+    seen[key] = true;
+    rows.push(row);
+    saved.push({ id: row.id, ins: rec.ins, date: rec.date, time: rec.time, carNo: rec.carNo, model: rec.model, acts: rec.acts, note: rec.note });
+  }
+  if (!rows.length) {
+    throw new Error('화면 글자에서 출동 건을 찾지 못했습니다 — 현대해상/DB손해보험 앱의 출동 화면 글자인지 확인해 주세요');
+  }
+  var res = applyChanges_({ rows: rows });
+  res.saved = saved;
+  return res;
 }
 
 function checkToken_(given) {
