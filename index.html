@@ -1902,7 +1902,7 @@ var ChuldoCore = (function () {
       var v = String(lines[i]).trim();
       if (!v) continue;
       if (sec >= 0 && i - sec > 8) break;   /* 차량정보 다음 몇 줄 안에서만 */
-      var pm = /^(\d{2,3}\s*[가-힣]\s*\d{4})\s*[（(]\s*(\d{4})\s*[)）]$/.exec(v);
+      var pm = /^(\d{2,3}\s*[가-힣]\s*\d{4})(?:\s*[（(]\s*\d{2,4}\s*[)）])?$/.exec(v);
       if (!pm) continue;
       carNo = carNoFrom(pm[1]);
       for (j = i - 1; j > (sec >= 0 ? sec : -1); j--) {
