@@ -4201,6 +4201,7 @@ var ChuldoCore = (function () {
   var DATA = { v: 1, settings: { name: '', inbox: {}, lastInbox: null, checked: {}, sheetUrl: '', sheetToken: '', sheetOff: false, lastSyncAt: 0, lastSyncNote: '', prices: null, lastRestoreAt: 0, lastRestoreNote: '', listOrder: 'asc' }, records: [] };
   var form = { ins: '현대', acts: [], jung: false, jungTasu: false, accident: false };
   var editId = null;
+  var parsedTime = { date: '', time: '' };   /* 붙여넣기·화면 글자에서 읽은 접수 시각(HH:MM) */
   var BLOCKED = { keys: [] };   /* 🚫 삭제(취소)해서 다시 담지 않을 건 — chuldo_deleted_keys_v1 */
   var ui = { tab: 'input', listFilter: '', printIns: '현대', listOrder: 'asc' };
 
@@ -4441,6 +4442,7 @@ var ChuldoCore = (function () {
     $('fMemo').value = '';
     form.acts = []; form.jung = false; form.jungTasu = false; form.accident = false;
     editId = null;
+    parsedTime = { date: '', time: '' };
     if (!keepDate) $('fDate').value = todayStr();
     syncForm(); setEditMode(false); saveDraft();
     $('fCarNo').focus();
@@ -4467,6 +4469,7 @@ var ChuldoCore = (function () {
     if (res.carNo) $('fCarNo').value = res.carNo;
     if (res.date) $('fDate').value = res.date;   /* 화면에 찍힌 접수일시 */
     if (res.model) $('fModel').value = res.model;
+    parsedTime = { date: res.date || '', time: C.normTime(res.time || '') };   /* 접수 시각을 저장 때 쓴다 */
     syncForm(); saveDraft();
 
     var bits = [];
@@ -5449,7 +5452,8 @@ var ChuldoCore = (function () {
         r.acts = f.acts; r.jung = f.jung; r.jungTasu = f.jungTasu; r.accident = f.accident; r.memo = f.memo;
         if (movedDay) {
           r.seq = 0;
-          r.time = (f.date === todayStr()) ? nowHHMM() : '';
+          r.time = (parsedTime.time && parsedTime.date === f.date) ? parsedTime.time
+            : ((f.date === todayStr()) ? nowHHMM() : '');
           C.renumberDay(DATA.records, oldDate).forEach(function (x) { seqChanged.push(x); });
           C.placeRecord(DATA.records, r).changed.forEach(function (x) { seqChanged.push(x); });
         }
@@ -5461,7 +5465,9 @@ var ChuldoCore = (function () {
       saved = {
         id: uid(), ts: nowMs, date: f.date, ins: f.ins, carNo: f.carNo, model: f.model,
         acts: f.acts, jung: f.jung, jungTasu: f.jungTasu, accident: f.accident, memo: f.memo,
-        time: f.date === todayStr(new Date(nowMs)) ? nowHHMM(nowMs) : '',   /* 오늘 건은 지금 시각 자리에 */
+        time: parsedTime.time && parsedTime.date === f.date ? parsedTime.time   /* 붙여넣은 글자의 접수 시각 */
+          : (f.date === todayStr(new Date(nowMs)) ? nowHHMM(nowMs) : ''),       /* 아니면 오늘 건은 지금 시각 */
+
         seq: 0, excluded: false, excludedAt: 0
       };
       DATA.records.push(saved);
