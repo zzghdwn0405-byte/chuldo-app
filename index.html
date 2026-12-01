@@ -3,16 +3,14 @@
 <head>
 <meta charset="utf-8">
 <script>
-/* 앱 잠금(PIN) 부트스트랩 — 화면이 그려지기 전에 먼저 가린다 */
+/* 앱 잠금(PIN) 부트스트랩 — 이 기기에 잠금을 켜 둔 경우에만 화면이 그려지기 전에 먼저 가린다 */
 (function () {
   try {
     var c = JSON.parse(localStorage.getItem('chuldo_lock_v1') || 'null');
-    if (c && c.on === false) return;
+    if (!c || c.on === false || !c.hash) return;   /* 설정 없음·잠금 꺼짐 = 잠금 없이 바로 연다 */
     if (sessionStorage.getItem('chuldo_unlock_v1') === '1') return;
     document.documentElement.className += ' need-lock';
-  } catch (e) {
-    document.documentElement.className += ' need-lock';
-  }
+  } catch (e) { /* 저장소를 못 읽으면 잠그지 않고 연다 */ }
   /* 잠금 스크립트가 어떤 이유로 뜨지 못하면 앱은 그대로 열리게 한다 */
   window.addEventListener('load', function () {
     setTimeout(function () {
@@ -667,12 +665,12 @@ html.need-lock body>.app,html.need-lock body>.tabbar{visibility:hidden!important
       </div>
     </details>
     <details class="card no-print" id="lockBox">
-      <summary class="purge-sum">🔒 앱 잠금 (PIN) <span class="hint" id="lockSumHint">4자리</span></summary>
+      <summary class="purge-sum">🔒 앱 잠금 (PIN) <span class="hint" id="lockSumHint">원할 때만</span></summary>
       <div class="purge-body">
-        <p class="note" id="lockStateText" style="margin:6px 0 12px">🔒 잠금 켜짐 — 앱을 열 때 PIN 4자리를 묻습니다</p>
+        <p class="note" id="lockStateText" style="margin:6px 0 12px">🔓 잠금 꺼짐 — 앱을 열면 PIN 없이 바로 열립니다. 필요하면 [잠금 켜기]로 새 PIN을 정하세요</p>
         <div class="btn-row">
           <button type="button" class="btn" id="btnLockNow">지금 잠그기</button>
-          <button type="button" class="btn ghost" id="btnLockToggle">잠금 끄기</button>
+          <button type="button" class="btn primary" id="btnLockToggle">잠금 켜기</button>
           <button type="button" class="btn ghost" id="btnLockChange">PIN 변경</button>
         </div>
         <div id="pinForm" hidden style="margin-top:12px;padding-top:12px;border-top:1px dashed var(--line)">
@@ -694,7 +692,8 @@ html.need-lock body>.app,html.need-lock body>.tabbar{visibility:hidden!important
           </div>
           <p class="note" id="pinMsg" hidden></p>
         </div>
-        <p class="note">웹 주소로 열리는 앱이라, 주소를 아는 사람이 기록을 보지 못하도록 첫 화면을 PIN으로 막습니다.
+        <p class="note">처음 열면 잠금이 없어 바로 쓰입니다. 폰을 남에게 잠깐 맡기거나 기록을 가리고 싶을 때만
+          [잠금 켜기]를 눌러 <b>내 PIN 4자리</b>를 정하세요. 미리 정해 둔 번호는 없습니다.
           잠금 설정은 <b>이 기기의 브라우저에만</b> 저장되고, 잠금을 풀면 구글 시트 백업·복원은 그대로 동작합니다.</p>
       </div>
     </details>
@@ -822,7 +821,7 @@ html.need-lock body>.app,html.need-lock body>.tabbar{visibility:hidden!important
           · <b>표지 포함</b>을 켜두면 맨 첫 장에 <b>그 달 표지</b>가 함께 인쇄되고, 끄면 일지만 나옵니다.<br>
           · 표지의 제목·입고·지출·계좌는 <b>✏️ 표지 내용 수정</b>에서 달마다 따로 고칠 수 있습니다.<br>
           · 이 파일은 인터넷 없이도 열립니다. 폰 ‘내 파일 → 다운로드’에서 길게 눌러 크롬/삼성 인터넷으로 열고, 브라우저 메뉴의 <b>홈 화면에 추가</b>를 하면 앱처럼 바로 열 수 있습니다.<br>
-          · 웹 주소로 올린 버전은 <b>홈 화면에 추가</b>만 하면 앱처럼 열리고, 첫 화면 <b>PIN 잠금</b>으로 다른 사람이 기록을 보지 못합니다.
+          · 웹 주소로 올린 버전은 <b>홈 화면에 추가</b>만 하면 앱처럼 열리고, 처음엔 잠금 없이 바로 열립니다(원하면 <b>목록·통계 → 🔒 앱 잠금</b>에서 내 PIN을 정해 켭니다).
         </p>
       </details>
     </div>
@@ -6058,7 +6057,10 @@ var ChuldoCore = (function () {
 <!-- ══════════════ 앱 잠금(PIN) ══════════════ -->
 <script>
 /* ══════════════ 앱 잠금(PIN) ══════════════
-   · 웹 주소를 아는 사람이 기록을 보지 못하도록 첫 화면을 PIN 4자리로 막는다.
+   · 기본값은 '잠금 없음' — 처음 여는 사람은 PIN 없이 바로 앱이 열린다.
+   · 미리 정해 둔 PIN 은 없다. 원하는 사람만 목록·통계 → 🔒 앱 잠금 (PIN) 에서
+     자기 PIN 4자리를 정해 켠다.
+   · 이미 잠금을 켜 둔 기기(예전 설정)는 그 기기의 PIN 그대로 계속 잠긴다.
    · PIN은 기기의 localStorage 에 해시로만 저장한다(평문 저장 안 함).
    · 잠금 화면은 .no-print + @media print 규칙으로 인쇄에 절대 들어가지 않는다. */
 (function () {
@@ -6066,7 +6068,6 @@ var ChuldoCore = (function () {
 
   var KEY = 'chuldo_lock_v1';
   var SESS = 'chuldo_unlock_v1';
-  var DEF_PIN = '7799';          /* 기본 PIN — 목록·통계 → 🔒 앱 잠금에서 바꿀 수 있음 */
   var MAX_TRY = 5;               /* 연속 5회 틀리면 20초 대기 */
 
   var $ = function (id) { return document.getElementById(id); };
@@ -6099,7 +6100,9 @@ var ChuldoCore = (function () {
     try { localStorage.setItem(KEY, JSON.stringify(c)); return true; }
     catch (e) { return false; }
   }
-  function isOn() { return !cfg || cfg.on !== false; }
+  /* 잠금 켜짐 = 설정이 있고 · 켜져 있고 · PIN 해시가 있을 때만.
+     설정이 없는 새 기기는 잠금 없음(기본값)이다. */
+  function isOn() { return !!(cfg && cfg.on !== false && cfg.hash); }
 
   /* ── 해시 ── */
   function randSalt() {
@@ -6138,17 +6141,8 @@ var ChuldoCore = (function () {
     return sha256(raw);
   }
   function verify(pin) {
-    if (!cfg || !cfg.hash) return Promise.resolve(pin === DEF_PIN);
+    if (!cfg || !cfg.hash) return Promise.resolve(false);
     return hashPin(pin, cfg).then(function (h) { return h === cfg.hash; });
-  }
-  function ensureHash(pin) {
-    var c = cfg || { on: true, salt: '', mode: '' };
-    if (!c.salt) c.salt = randSalt();
-    if (!c.mode) c.mode = (window.crypto && window.crypto.subtle) ? 's256' : 'fnv';
-    if (c.hash && !pin) { cfg = c; return Promise.resolve(c); }
-    return hashPin(pin || DEF_PIN, c).then(function (h) {
-      c.hash = h; cfg = c; saveCfg(c); return c;
-    });
   }
 
   /* ── 화면 ── */
@@ -6215,7 +6209,6 @@ var ChuldoCore = (function () {
       busy = false;
       if (ok) {
         entry = ''; paint(); fails = 0;
-        if (!cfg || !cfg.hash) ensureHash(DEF_PIN);
         hideLock();
         refreshUI();
         toast('잠금을 풀었습니다');
@@ -6304,7 +6297,7 @@ var ChuldoCore = (function () {
     if (sText) {
       sText.innerHTML = isOn()
         ? '🔒 <b>잠금 켜짐</b> — 앱을 열 때 PIN 4자리를 묻습니다'
-        : '🔓 <b>잠금 꺼짐</b> — 주소를 아는 사람은 PIN 없이 기록을 볼 수 있습니다';
+        : '🔓 <b>잠금 꺼짐</b> — 앱을 열면 PIN 없이 바로 열립니다. 필요하면 [잠금 켜기]로 새 PIN을 정하세요';
     }
     if (sToggle) {
       sToggle.textContent = isOn() ? '잠금 끄기' : '잠금 켜기';
@@ -6312,23 +6305,38 @@ var ChuldoCore = (function () {
     }
     if (pCurRow) pCurRow.hidden = !isOn();
   }
+
+  function openPinForm(msg) {
+    if (!pForm) return;
+    pForm.hidden = false;
+    if (pCur) pCur.value = '';
+    if (pNew) pNew.value = '';
+    if (pNew2) pNew2.value = '';
+    pinMsg(msg || '', false);
+    refreshUI();
+    var first = (pCurRow && !pCurRow.hidden) ? pCur : pNew;
+    if (first && first.focus) first.focus();
+  }
+
   if (sToggle) {
     sToggle.addEventListener('click', function () {
       if (isOn()) {
         if (!window.confirm('앱 잠금을 끌까요?\n끄면 주소를 아는 사람은 PIN 없이 기록을 볼 수 있습니다.')) return;
-        ensureHash().then(function (c) {
-          c.on = false; saveCfg(c);
-          refreshUI();
-          toast('잠금을 껐습니다');
-        });
-      } else {
-        ensureHash().then(function (c) {
-          var fresh = !c.hash;
-          c.on = true; saveCfg(c);
-          refreshUI();
-          toast(fresh ? ('잠금을 켰습니다. PIN은 ' + DEF_PIN + '입니다. 바꾸려면 PIN 변경을 누르세요.') : '잠금을 켰습니다. 기존 PIN을 쓰세요.');
-        });
+        cfg.on = false; saveCfg(cfg);
+        if (pForm) pForm.hidden = true;
+        pinMsg('', false);
+        refreshUI();
+        toast('잠금을 껐습니다');
+        return;
       }
+      if (cfg && cfg.hash) {
+        cfg.on = true; saveCfg(cfg);
+        refreshUI();
+        toast('잠금을 켰습니다. 정해 둔 PIN을 쓰세요');
+        return;
+      }
+      /* 아직 PIN을 정한 적이 없으면 — 미리 정해 둔 PIN 없이 본인이 새로 정하게 한다 */
+      openPinForm('앱 잠금을 켜려면 먼저 쓸 PIN 4자리를 정하세요.');
     });
   }
   if (sNow) {
@@ -6343,17 +6351,7 @@ var ChuldoCore = (function () {
   }
   if (sChange) {
     sChange.addEventListener('click', function () {
-      if (!pForm) return;
-      pForm.hidden = !pForm.hidden;
-      if (!pForm.hidden) {
-        pinMsg('', false);
-        if (pCur) pCur.value = '';
-        if (pNew) pNew.value = '';
-        if (pNew2) pNew2.value = '';
-        refreshUI();
-        var first = (pCurRow && !pCurRow.hidden) ? pCur : pNew;
-        if (first && first.focus) first.focus();
-      }
+      openPinForm('');
     });
   }
   if (pCancel) {
@@ -6370,22 +6368,27 @@ var ChuldoCore = (function () {
       if (n1.length !== 4 || n2.length !== 4) { pinMsg('새 PIN을 숫자 4자리로 입력하세요.', true); return; }
       if (n1 !== n2) { pinMsg('새 PIN 두 칸이 서로 다릅니다.', true); return; }
       var needCur = isOn();
+      var turnOn = !needCur;   /* 꺼져 있는데 PIN을 저장하면 → 그 PIN으로 잠금을 켠다 */
       var step = needCur ? verify(cur).then(function (ok) {
         if (!ok) throw new Error('cur');
       }) : Promise.resolve();
       step.then(function () {
-        var c = cfg || { on: isOn(), salt: '', mode: '', hash: '' };
+        var c = cfg || { on: false, salt: '', mode: '', hash: '' };
         c.salt = randSalt();
         c.mode = (window.crypto && window.crypto.subtle) ? 's256' : 'fnv';
         c.hash = '';
         return hashPin(n1, c).then(function (h) {
-          c.hash = h; cfg = c; saveCfg(c);
+          c.hash = h;
+          if (turnOn) c.on = true;
+          cfg = c; saveCfg(c);
           if (pCur) pCur.value = '';
           if (pNew) pNew.value = '';
           if (pNew2) pNew2.value = '';
-          pinMsg('PIN을 바꿨습니다. 다음에 열 때 새 PIN을 쓰세요.', false);
+          if (pForm) pForm.hidden = true;   /* 저장하고 나면 폼을 닫고 결과는 알림·상태 줄로 알린다 */
+          pinMsg('', false);
           refreshUI();
-          toast('PIN을 바꿨습니다');
+          toast(turnOn ? '앱 잠금을 켰습니다. 다음에 열 때 새 PIN 4자리를 쓰세요.'
+                       : 'PIN을 바꿨습니다. 다음에 열 때 새 PIN 4자리를 쓰세요.');
         });
       }).catch(function () {
         pinMsg('현재 PIN이 맞지 않습니다.', true);
@@ -6394,6 +6397,12 @@ var ChuldoCore = (function () {
   }
 
   /* ── 시작 ── */
+  /* 잠금만 켜져 있고 PIN 해시가 없는 예전·깨진 설정은 아무도 풀 수 없으므로
+     잠금을 끈 상태로 정리한다(기록은 그대로). */
+  if (cfg && cfg.on !== false && !cfg.hash) {
+    cfg.on = false;
+    saveCfg(cfg);
+  }
   window.__chuldoLockReady = true;
   refreshUI();
   if (document.documentElement.classList.contains('need-lock')) showLock();
