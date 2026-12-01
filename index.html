@@ -1564,9 +1564,16 @@ function gsRowActCode_(row) {
        ②에 걸리지 않아 새 줄로 남는다) */
 function gsFindScreenRow_(list, rec) {
   var id = gsScreenId_(rec);
+  var oldId = id.replace(/_[^_]+$/, '');   /* 이 패치 전에 저장된 id — 조치 코드가 없는 모양 */
   var i;
   for (i = 0; i < (list || []).length; i++) {
-    if (String(list[i].id || '') === id) return list[i];
+    var rid = String(list[i].id || '');
+    if (rid === id) return list[i];
+    /* 조치 코드가 붙기 전에 저장된 같은 화면 — 조치가 같거나 그 줄의 조치가 비어 있을 때만 같은 건 */
+    if (rid === oldId) {
+      var oact = gsRowActCode_(list[i]);
+      if (oact === 'none' || oact === gsActCode_(rec)) return list[i];
+    }
   }
   if (!rec.time) return null;
   var mt = /^(\d{1,2}):(\d{1,2})$/.exec(String(rec.time));
