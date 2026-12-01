@@ -1679,7 +1679,7 @@ var ChuldoCore = (function () {
       while (s.indexOf(kw) >= 0) { hit = true; s = s.split(kw).join(' '); }
       if (hit && found.indexOf(act) < 0) found.push(act);
     });
-    return ACTIONS.filter(function (a) { return found.indexOf(a) >= 0; });
+    return oneAct(found);   /* 요청에 여러 조치가 섞여도 가장 앞서는 하나만 */
   }
 
   /* 사고 견인 — 문자에 '사고' 또는 '사고견인'이 있으면 견 칸에 사 표시 */
@@ -1687,6 +1687,14 @@ var ChuldoCore = (function () {
 
   function detectAccident(text) {
     return ACCIDENT_RE.test(String(text == null ? '' : text));
+  }
+
+  /* 조치사항은 한 번에 하나 — 여럿이 걸려도 ACTIONS 순서상 가장 앞서는 하나만 남긴다 */
+  function oneAct(list) {
+    var found = (list || []).filter(function (a) { return ACTIONS.indexOf(a) >= 0; });
+    if (!found.length) return [];
+    found.sort(function (a, b) { return ACTIONS.indexOf(a) - ACTIONS.indexOf(b); });
+    return [found[0]];
   }
 
   /* 사고견인이면 조치사항에 견을 넣는다 (이미 있으면 그대로) */
@@ -1832,11 +1840,11 @@ var ChuldoCore = (function () {
     var ins = hint || (kind === 'db' ? 'DB' : '현대');
     var modelRaw = data.modelRaw || '';
     var reqRaw = data.reqRaw || '';
-    var acts = mapActions(reqRaw);
+    var acts = mapActions(reqRaw);   /* 조치사항은 하나만 */
     var accident = detectAccident(text);
     var jungTasu = detectJungTasu(text);
     if (jungTasu) { acts = []; accident = false; }   /* 중타수는 중시동처럼 조치 12칸을 비운다 */
-    else if (accident) acts = applyAccident(acts, true);
+    else if (accident && !acts.length) acts = ['견'];   /* 사고 문구만 있고 조치 낱말이 없을 때 */
 
     if (!data.carNo && !modelRaw) return { ok: false, reason: '차번·차종을 찾지 못했습니다.' };
 
@@ -2893,7 +2901,7 @@ var ChuldoCore = (function () {
     /* 중시동·중타수는 조치 12칸을 쓰지 않는다 — 둘 다 켜져 있으면 중시동 하나로 센다 */
     if (rec.jung) { rec.jungTasu = false; rec.accident = false; rec.acts = []; }
     else if (rec.jungTasu) { rec.accident = false; rec.acts = []; }
-    else if (rec.accident) rec.acts = applyAccident(rec.acts, true);
+    else if (rec.accident && !rec.acts.length) rec.acts = ['견'];   /* 사고여도 조치사항은 하나 */
     return rec;
   }
 
@@ -3180,6 +3188,7 @@ var ChuldoCore = (function () {
     detectAccident: detectAccident,
     detectJungTasu: detectJungTasu,
     applyAccident: applyAccident,
+    oneAct: oneAct,
     carNoFrom: carNoFrom,
     detectInsurer: detectInsurer,
     parseHyundai: parseHyundai,
@@ -3341,7 +3350,7 @@ var ChuldoCore = (function () {
         };
         if (rec.jung) { rec.jungTasu = false; rec.accident = false; rec.acts = []; }
         else if (rec.jungTasu) { rec.accident = false; rec.acts = []; }
-        else if (rec.accident) rec.acts = C.applyAccident(rec.acts, true);
+        else if (rec.accident && !rec.acts.length) rec.acts = ['견'];   /* 예전 기록의 조치 2개는 그대로 둔다 */
         return rec;
       });
       var st = d.settings || {};
@@ -3446,7 +3455,7 @@ var ChuldoCore = (function () {
       var meaningful = f.carNo || f.model || (f.acts && f.acts.length) || f.jung || f.jungTasu || f.accident || f.memo;
       if (!meaningful) return;
       form.ins = f.ins === 'DB' ? 'DB' : '현대';
-      form.acts = (f.acts || []).filter(function (a) { return ACTIONS.indexOf(a) >= 0; });
+      form.acts = C.oneAct(f.acts || []);   /* 예전 초안에 두 개가 있어도 하나만 */
       form.jung = !!f.jung; form.jungTasu = !!f.jungTasu; form.accident = !!f.accident;
       if (f.date) $('fDate').value = f.date;
       $('fCarNo').value = f.carNo || '';
@@ -3835,7 +3844,7 @@ var ChuldoCore = (function () {
     var accident = !!(p && p.accident);
     var jungTasu = !!(p && p.jungTasu);
     if (jungTasu) { acts = []; accident = false; }
-    else if (accident) acts = C.applyAccident(acts, true);
+    else if (accident && !acts.length) acts = ['견'];   /* 조치사항은 하나만 */
     var incomplete = !p || !p.ok || !p.carNo || (!acts.length && !jungTasu);
 
     if (incomplete) {
@@ -4356,7 +4365,7 @@ var ChuldoCore = (function () {
     }
     if (!f.date) { toast('날짜를 선택해 주세요'); return; }
     if (f.jung || f.jungTasu) { f.acts = []; f.accident = false; }
-    if (f.accident) f.acts = C.applyAccident(f.acts, true);
+    if (f.accident && !f.acts.length) f.acts = ['견'];   /* 사고는 조치와 별개 — 조치를 더 붙이지 않는다 */
 
     var saved = null;
     if (editId) {
@@ -5276,7 +5285,7 @@ var ChuldoCore = (function () {
         };
         if (norm.jung) { norm.jungTasu = false; norm.accident = false; norm.acts = []; }
         else if (norm.jungTasu) { norm.accident = false; norm.acts = []; }
-        else if (norm.accident) norm.acts = C.applyAccident(norm.acts, true);
+        else if (norm.accident && !norm.acts.length) norm.acts = ['견'];
         var ex = DATA.records.find(function (x) { return x.id === norm.id; });
         if (ex) { Object.assign(ex, norm); updated++; touched.push(ex); }
         else { DATA.records.push(norm); added++; touched.push(norm); }
@@ -5555,9 +5564,11 @@ var ChuldoCore = (function () {
     $('actGrid').addEventListener('click', function (e) {
       var b = e.target.closest('.actbtn'); if (!b) return;
       var a = b.getAttribute('data-act');
-      var i = form.acts.indexOf(a);
-      if (i >= 0) form.acts.splice(i, 1); else form.acts.push(a);
-      if (form.acts.indexOf('견') < 0) form.accident = false;   /* 사고견인은 견이 있어야 한다 */
+      /* 조치사항은 한 번에 하나 — 다른 걸 누르면 앞의 것은 자동으로 풀린다.
+         이미 켜진 것을 다시 누르면 해제(0개)된다. */
+      var wasOn = form.acts.length === 1 && form.acts[0] === a;
+      form.acts = wasOn ? [] : [a];
+      if (wasOn || form.acts[0] !== '견') form.accident = false;   /* 사고견인은 견이 있어야 한다 */
       syncForm(); saveDraft();
     });
     $('fJung').addEventListener('click', function () {
@@ -5572,7 +5583,7 @@ var ChuldoCore = (function () {
     });
     $('fSago').addEventListener('click', function () {
       form.accident = !form.accident;
-      if (form.accident) form.acts = C.applyAccident(form.acts, true);
+      if (form.accident && !form.acts.length) form.acts = ['견'];   /* 사고는 조치와 별개로 켜고 끈다 */
       syncForm(); saveDraft();
     });
 
