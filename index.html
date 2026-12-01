@@ -1491,7 +1491,7 @@ function parseScreenText_(raw) {
       if (!rec && gsIsDbScreen_(chunk)) rec = gsParseDb_(chunk);
       rec = gsRecord_(rec);
       if (!rec) continue;
-      var key = rec.ins + '|' + rec.date + '|' + rec.carNo;
+      var key = rec.ins + '|' + rec.date + '|' + (rec.time || '') + '|' + rec.carNo;   /* 같은 차라도 접수 시각이 다르면 다른 건 */
       if (seen[key]) continue;
       seen[key] = true;
       out.push(rec);
@@ -1527,7 +1527,10 @@ function gsRowStampMs_(row) {
   return 0;
 }
 
-/* 같은 건이 이미 시트에 있는지 — ① 같은 id ② 앱이 문자로 먼저 담은 같은 건(보험사·날짜·차번 + 3시간 안) */
+/* 같은 건이 이미 시트에 있는지
+   ① 같은 id(같은 접수일시) — 볼륨을 여러 번 눌러도 이 줄로 모인다
+   ② 앱이 문자로 먼저 담은 같은 건 — 보험사·날짜·차번이 같고 기록 시각이 접수 시각과 10분 안
+      (같은 날 같은 차가 시간을 달리해 두 번 나간 건은 ②에 걸리지 않아 새 줄로 남는다) */
 function gsFindScreenRow_(list, rec) {
   var id = gsScreenId_(rec);
   var i;
@@ -1549,7 +1552,7 @@ function gsFindScreenRow_(list, rec) {
     var dm = new Date(ms);
     var mins = parseInt(Utilities.formatDate(dm, Session.getScriptTimeZone(), 'HH'), 10) * 60 +
       parseInt(Utilities.formatDate(dm, Session.getScriptTimeZone(), 'mm'), 10);
-    if (Math.abs(mins - want) <= 180) return r;
+    if (Math.abs(mins - want) <= 10) return r;
   }
   return null;
 }
@@ -1569,6 +1572,7 @@ function gsScreenRow_(rec, old) {
     acts: rec.acts || [], jung: false, jungTasu: !!rec.jungTasu, accident: !!rec.accident,
     memo: memo, ts: Number(base.ts || 0) || now, updatedAt: now
   };
+  if (rec.time) raw.time = String(rec.time);   /* 접수 시각(HH:MM) — 같은 날 같은 차 두 건을 가른다 */
   if (base.seq != null) raw.seq = base.seq;
   if (base.srcHash) raw.srcHash = String(base.srcHash);
   if (base.excluded) { raw.excluded = true; raw.excludedAt = Number(base.excludedAt || 0) || now; }
