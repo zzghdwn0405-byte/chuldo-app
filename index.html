@@ -741,7 +741,7 @@ html.need-lock body>.app,html.need-lock body>.tabbar{visibility:hidden!important
         <span class="cloud-chip" id="syncPill2">☁️ 미연결</span>
       </div>
       <p class="note">☁️ 구글 시트를 연결하면 <b>저장할 때마다 자동으로 시트에 쌓입니다.</b> 폰을 바꾸거나 브라우저 기록을 지워도 시트에 남습니다.<br>
-        다른 앱에서 시트로 보낸 기록은 <b>이 앱으로 돌아오거나 목록·통계·인쇄 탭을 누를 때</b> 자동으로 받아 옵니다. 바로 확인하려면 오른쪽 위 <b>🔄</b>를 누르세요.</p>
+        다른 앱에서 시트로 보낸 기록은 <b>이 앱을 켜거나, 돌아오거나, 목록·통계·인쇄 탭을 누를 때</b> 자동으로 받아 옵니다. 바로 확인하려면 오른쪽 위 <b>🔄</b>를 누르세요.</p>
       <input type="file" id="fileIn" accept=".json,application/json" hidden>
     </div>
   </section>
@@ -5308,8 +5308,9 @@ var ChuldoCore = (function () {
   }
 
   /* ── 첫 로드 때 시트에서 기록 되살리기 ──
-     새 HTML 을 폰에서 열어 localStorage 가 비었거나 시트보다 적으면,
-     버튼을 누르지 않아도 시트의 기존 기록을 한 번 불러와 합친다(중복 제외·이관/취소 그대로). */
+     새 HTML 을 폰에서 열면 버튼을 누르지 않아도 시트의 기록을 한 번 불러와 합친다
+     (중복 제외·이관/취소 그대로). 폰 기록이 시트보다 많아도 그대로 합치므로, 다른 앱에서
+     시트로 바로 보낸 새 출동도 앱을 껐다 켜면 첫 화면에 들어와 있다. */
   var autoRestoreTried = false;
   function autoRestoreFromSheet() {
     if (autoRestoreTried) return Promise.resolve({ skipped: true });
@@ -5317,7 +5318,17 @@ var ChuldoCore = (function () {
     if (!syncOn()) return Promise.resolve({ off: true });
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return Promise.resolve({ offline: true });
     var localN = DATA.records.length;
+    /* 앱을 켜면서 자동 동기화가 시트에서 받아 오는 중이거나 방금 받아 왔으면 그것으로 충분하다 —
+       같은 요청을 두 번 보내지 않는다. */
+    return waitAutoIdle(0).then(function () {
     autoSync.lastAt = Date.now();     /* 첫 복원도 방금 받은 것으로 — 곧바로 또 받지 않게 */
+    if (autoSync.last && autoSync.last.ok && Date.now() - autoSync.last.at < 30000) {
+      DATA.settings.lastRestoreAt = Date.now();
+      DATA.settings.lastRestoreNote = '시트 ' + autoSync.last.rows + '건 확인 · 새 ' + autoSync.last.added +
+        ' / 갱신 ' + autoSync.last.updated;
+      saveData();
+      return { ok: true, already: true, rows: autoSync.last.rows, added: autoSync.last.added, updated: autoSync.last.updated };
+    }
     return getSheetRows().then(function (rows) {
       /* 지운 건(차단된 건)은 '되살릴 기록'으로 세지 않고, 시트에 남아 있으면 그 줄은 지운다 */
       var bmap = C.blockMaps(BLOCKED.keys);
@@ -5336,13 +5347,9 @@ var ChuldoCore = (function () {
         } catch (e) { /* 못 읽는 줄은 건너뛴다 */ }
       });
       DATA.settings.lastRestoreAt = Date.now();
-      if (localN > 0 && localN >= valid) {
-        DATA.settings.lastRestoreNote = '시트 ' + valid + '건 · 폰 기록이 더 많아 그대로 둠';
-        saveData();
-        /* 되살릴 건 없어도, 시트에 남은 지운 줄은 정리해 둔다 */
-        if (staleIds.length) recordDeletedMany(staleIds);
-        return { ok: true, same: true, rows: valid, blockedIds: staleIds };
-      }
+      /* 폰 기록이 시트보다 많아도 그냥 합친다 — 시트에 새로 들어온 건(다른 앱 볼륨 버튼으로 보낸 출동)을
+         '폰이 더 많다'는 이유로 건너뛰면 앱을 껐다 켜도 그 건이 안 보인다.
+         mergePull 은 id 로 맞춰 새 줄만 더하고, 폰이 더 최근인 건은 시트로 다시 보낸다. */
       var m = C.mergePull(DATA.records, rows, { now: Date.now(), blocked: BLOCKED.keys });
       DATA.records = m.records;
       if (m.newerLocal.length) {
@@ -5368,17 +5375,22 @@ var ChuldoCore = (function () {
       saveData();
       return { ok: false, error: String((err && err.message) || err) };
     });
+    });
   }
 
   /* ══════════ 🔄 앱으로 돌아올 때 자동으로 시트에서 받기 ══════════
      매크로드로이드는 웹앱을 거치지 않고 시트로 바로 보내므로, 웹앱을 열어 둔 채로는
-     새 기록이 화면에 안 보인다. 그래서 다른 앱에서 돌아오거나 목록·통계·인쇄 탭을
-     누를 때 시트에서 최신 기록을 조용히 받아 화면에 반영한다.
-       · 연속 이벤트(focus + visibilitychange)는 4초 쿨다운으로 한 번만
+     새 기록이 화면에 안 보인다. 그래서 앱을 켤 때·다른 앱에서 돌아오거나
+     목록·통계·인쇄 탭을 누를 때 시트에서 최신 기록을 조용히 받아 화면에 반영한다.
+       · 앱을 새로 켜면 곧바로 한 번 받아 온다('boot') — 껐다 켜도 첫 화면부터 최신
+       · 같은 순간에 온 이벤트(focus + visibilitychange)는 0.1초 모아 한 번만,
+         그 뒤 1초 쿨다운으로 연속 요청을 막는다
+       · 받는 중에 돌아오면 끝난 뒤 최신 상태를 한 번 더 받는다
        · 입력 중인 폼은 건드리지 않고, 새로 추가·갱신된 게 있을 때만 다시 그린다
        · 상단 🔄 버튼은 쿨다운 없이 바로 받아 오고 결과를 토스트로 알린다 */
-  var AUTO_SYNC_COOLDOWN = 4000;
-  var autoSync = { lastAt: 0, running: false, last: null };
+  var AUTO_SYNC_COOLDOWN = 1000;     /* 연속 요청을 막는 시간 — 시트 저장 직후 돌아와도 바로 받게 1초 */
+  var AUTO_SYNC_MERGE_MS = 100;      /* 같은 순간에 온 이벤트(포커스 + 화면 복귀)를 묶는 시간 */
+  var autoSync = { lastAt: 0, running: false, last: null, timer: null, again: false, waiters: [] };
 
   /* 시트에서 받은 줄을 폰 기록에 합친다 — 시트에서 불러오기와 같은 규칙(지운 건은 안 받음) */
   function applySheetRows(rows) {
@@ -5439,21 +5451,52 @@ var ChuldoCore = (function () {
       });
   }
 
-  /* 자동 동기화 — 화면 복귀·탭 전환. 4초 안에 여러 번 불려도 요청은 한 번만.
-     force 는 인터넷이 다시 붙었을 때처럼 '지금 꼭 받아야 하는' 경우에만 쓴다. */
-  function autoSheetSync(reason, force) {
+  /* 실제로 한 번 받아 온다. 지금 도는 중이면 '끝나면 한 번 더' 표시만 남긴다 —
+     도는 요청은 방금 시트에 들어온 건을 못 봤을 수 있으므로. */
+  function runAutoSync(reason, force) {
     if (!syncOn()) return Promise.resolve({ off: true });
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return Promise.resolve({ offline: true });
-    if (autoSync.running) return Promise.resolve({ busy: true });
+    if (autoSync.running) { autoSync.again = true; return Promise.resolve({ busy: true }); }
     if (!force && Date.now() - autoSync.lastAt < AUTO_SYNC_COOLDOWN) return Promise.resolve({ cool: true });
     autoSync.running = true;
     autoSync.lastAt = Date.now();
     return pullLatest().then(function (r) {
       autoSync.running = false;
+      if (autoSync.again) {
+        autoSync.again = false;
+        autoSync.lastAt = 0;          /* 방금 끝난 요청은 시트 저장 전에 시작했을 수 있다 — 쿨다운 없이 한 번 더 */
+        return runAutoSync('again', true);
+      }
       return r;
     }, function (e) {
       autoSync.running = false;
+      autoSync.again = false;
       return { ok: false, error: String((e && e.message) || e) };
+    });
+  }
+
+  /* 자동 동기화 — 앱 시작·화면 복귀·탭 전환. 1초 안에 여러 번 불려도 요청은 한 번만.
+     force 는 앱 시작·인터넷 재연결처럼 '지금 꼭 받아야 하는' 경우에만 쓴다. */
+  function autoSheetSync(reason, force) {
+    if (!syncOn()) return Promise.resolve({ off: true });
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return Promise.resolve({ offline: true });
+    if (force) {
+      if (autoSync.timer) { clearTimeout(autoSync.timer); autoSync.timer = null; }
+      var waiting = autoSync.waiters; autoSync.waiters = [];
+      var p = runAutoSync(reason, true);
+      waiting.forEach(function (res) { p.then(res, res); });
+      return p;
+    }
+    /* 같은 순간에 온 이벤트(focus + visibilitychange)는 조금 모아 한 번만 보낸다 */
+    return new Promise(function (resolve) {
+      autoSync.waiters.push(resolve);
+      if (autoSync.timer) clearTimeout(autoSync.timer);
+      autoSync.timer = setTimeout(function () {
+        autoSync.timer = null;
+        var waiting = autoSync.waiters; autoSync.waiters = [];
+        var p = runAutoSync(reason, false);
+        waiting.forEach(function (res) { p.then(res, res); });
+      }, AUTO_SYNC_MERGE_MS);
     });
   }
 
@@ -7155,6 +7198,8 @@ var ChuldoCore = (function () {
     handleBootUrl();
     updateSyncPill();
     if (syncOn() && queueSize()) kickSync();
+    /* 앱을 새로 켜면 곧바로 시트에서 최신 기록을 받아 온다 — 다른 앱에서 보낸 건도 첫 화면부터 */
+    autoSheetSync('boot', true);
     if (!storageOK) showStorageWarn();
     /* 새 파일을 처음 열었는데 폰 기록이 비었거나 시트보다 적으면 시트에서 되살린다 */
     setTimeout(function () { autoRestoreFromSheet(); }, 120);
@@ -7250,6 +7295,7 @@ var ChuldoCore = (function () {
       refresh: manualRefresh,
       pullLatest: pullLatest,
       cooldownMs: AUTO_SYNC_COOLDOWN,
+      mergeMs: AUTO_SYNC_MERGE_MS,
       get autoState() { return autoSync; },
       setOff: function (off) { DATA.settings.sheetOff = !!off; saveData(); updateSyncPill(); },
       setSheet: function (url, token) {
