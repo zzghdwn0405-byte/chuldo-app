@@ -582,9 +582,10 @@ html.need-lock body>.app,html.need-lock body>.tabbar{visibility:hidden!important
       <div class="btn-row" style="margin-top:10px">
         <button type="button" class="toggle" id="fJung" title="중형차 시동 완료(배터리 시동) — 기타(입고지)에 중시동으로 적힙니다">중시동</button>
         <button type="button" class="toggle" id="fJungTasu" title="중형·대형 타이어 작업 — 기타(입고지)에 중타수로 적힙니다">중타수</button>
+        <button type="button" class="toggle" id="fJungLock" title="화물 잠금장치 해제 — 기타(입고지)에 중잠금으로 적힙니다">중잠금</button>
         <button type="button" class="toggle" id="fSago" title="사고 견인 — 인쇄할 때 견 칸 위에 사 표시">사고견인 (사)</button>
       </div>
-      <p class="note" style="margin-top:6px">조치사항은 <b>한 번에 하나만</b> 켜집니다 — 다른 걸 누르면 앞의 것은 꺼지고, 켜진 걸 다시 누르면 꺼집니다. <b>사고견인(사)</b>은 조치와 따로 켜고 끌 수 있고, 조치가 비어 있을 때만 <b>견</b>이 함께 선택됩니다. 인쇄할 때 견 칸 왼쪽 위에 작은 <b>사</b>가 찍힙니다. <b>중시동</b>은 중형차 시동 완료(배터리 시동), <b>중타수</b>는 중형 타이어 작업입니다 — 둘 다 조치 12칸 대신 <b>기타(입고지)</b> 칸에 그대로 적힙니다.</p>
+      <p class="note" style="margin-top:6px">조치사항은 <b>한 번에 하나만</b> 켜집니다 — 다른 걸 누르면 앞의 것은 꺼지고, 켜진 걸 다시 누르면 꺼집니다. <b>사고견인(사)</b>은 조치와 따로 켜고 끌 수 있고, 조치가 비어 있을 때만 <b>견</b>이 함께 선택됩니다. 인쇄할 때 견 칸 왼쪽 위에 작은 <b>사</b>가 찍힙니다. <b>중시동</b>은 중형차 시동 완료(배터리 시동), <b>중타수</b>는 중형 타이어 작업, <b>중잠금</b>은 화물 잠금장치 해제입니다 — 셋 다 조치 12칸 대신 <b>기타(입고지)</b> 칸에 적히고, 인쇄할 때 그 줄에 가로 선이 그어집니다.</p>
 
       <div class="fg" style="margin-top:12px">
         <label>기타 (입고지)</label>
@@ -1449,22 +1450,26 @@ function gsParseDb_(text) {
   };
 }
 
-/* 화면 한 덩어리 → 기록(조치·사고·중시동·중타수까지 채운다). 화면이 아니면 null */
+/* 화면 한 덩어리 → 기록(조치·사고·중시동·중타수·중잠금까지 채운다). 화면이 아니면 null */
 function gsRecord_(rec) {
   if (!rec || !rec.carNo) return null;
   var req = String(rec.reqRaw || '');
   var acts = gsActs_(req);
   var accident = /사고\s*견인|사고/.test(req);
-  /* 중시동 — 중형차 시동 완료(배터리 시동). '시동'만으로는 잡지 않는다(방전·점프와 헷갈리지 않게) */
-  var jung = /중\s*시\s*동|중형\s*차?\s*시동/.test(req);
-  var tasu = /중\s*타\s*수|중형\s*타이어|대형\s*타이어/.test(req);
-  if (jung) { acts = []; accident = false; tasu = false; }
-  else if (tasu) { acts = []; accident = false; }
+  /* 중시동 — 중형차 시동 완료(배터리 시동)·배터리충전(화물). '시동'만으로는 잡지 않는다 */
+  var jung = /중\s*시\s*동|중형\s*차?\s*시동|충전[^)\n]{0,8}\(\s*화물\s*\)|\(\s*화물\s*\)\s*충전/.test(req);
+  var tasu = /중\s*타\s*수|중형\s*타이어|대형\s*타이어|타이어\s*펑크[^)\n]{0,6}\(\s*화물\s*\)|\(\s*화물\s*\)\s*타이어\s*펑크/.test(req);
+  /* 중잠금 — 화물 잠금장치 해제. 승용차 문 잠금('잠')과는 다른 건 */
+  var lock = /중\s*잠\s*금|잠금\s*장치\s*해[제체][^)\n]{0,8}화물|화물[^)\n]{0,8}잠금\s*장치\s*해[제체]/.test(req);
+  if (jung) { acts = []; accident = false; tasu = false; lock = false; }
+  else if (tasu) { acts = []; accident = false; lock = false; }
+  else if (lock) { acts = []; accident = false; }
   else if (accident && !acts.length) acts = ['견'];
   rec.acts = acts;
   rec.accident = accident;
   rec.jung = jung;
   rec.jungTasu = tasu;
+  rec.jungLock = lock;
   if (!rec.date) rec.date = gsToday_();
   return rec;
 }
@@ -1532,9 +1537,10 @@ function gsActCodeOf_(act) {
 }
 
 function gsActCode_(rec) {
-  /* 중시동·중타수는 조치 12칸(acts)을 쓰지 않는다 — id·중복 판정에 이름을 그대로 넣는다 */
+  /* 중시동·중타수·중잠금은 조치 12칸(acts)을 쓰지 않는다 — id·중복 판정에 이름을 그대로 넣는다 */
   if (rec && rec.jung) return '중시동';
   if (rec && rec.jungTasu) return '중타수';
+  if (rec && rec.jungLock) return '중잠금';
   return gsActCodeOf_((rec && rec.acts && rec.acts[0]) || '');
 }
 
@@ -1575,6 +1581,7 @@ function gsRowActCode_(row) {
       var d = JSON.parse(raw);
       if (d && d.jung) act = '중시동';
       else if (d && d.jungTasu) act = '중타수';
+      else if (d && d.jungLock) act = '중잠금';
       else if (d && d.acts && d.acts.length) act = String(d.acts[0]);
     } catch (ignore) {}
   }
@@ -1582,6 +1589,7 @@ function gsRowActCode_(row) {
     var memoCell = String((row && row['기타(입고지)']) || '');
     if (/중\s*시\s*동/.test(memoCell)) act = '중시동';
     else if (/중\s*타\s*수/.test(memoCell)) act = '중타수';
+    else if (/중\s*잠\s*금/.test(memoCell)) act = '중잠금';
   }
   if (!act) {
     var cell = String((row && row['조치사항']) || '').replace(/\s+/g, ' ').trim();
@@ -1644,7 +1652,8 @@ function gsScreenRow_(rec, old) {
   var memo = String(base.memo || '');   /* 자동 불러오기는 기타(입고지)를 건드리지 않는다 — 손으로 적은 base.memo 만 지킨다 */
   var raw = {
     id: id, date: rec.date, ins: rec.ins, carNo: rec.carNo, model: rec.model,
-    acts: rec.acts || [], jung: !!rec.jung, jungTasu: !!rec.jungTasu, accident: !!rec.accident,
+    acts: rec.acts || [], jung: !!rec.jung, jungTasu: !!rec.jungTasu, jungLock: !!rec.jungLock,
+    accident: !!rec.accident,
     memo: memo, ts: Number(base.ts || 0) || now, updatedAt: now
   };
   if (rec.time) raw.time = String(rec.time);   /* 접수 시각(HH:MM) — 같은 날 같은 차 두 건을 가른다 */
@@ -1653,8 +1662,9 @@ function gsScreenRow_(rec, old) {
   if (base.excluded) { raw.excluded = true; raw.excludedAt = Number(base.excludedAt || 0) || now; }
 
   /* 중시동은 전용 칸('중시동' O)에 적히므로 기타(입고지)에는 싣지 않는다(앱이 시트로 보내는 줄과 같은 모양).
-     중타수는 전용 칸이 없어 기타(입고지) 맨 앞에 적는다. */
-  var memoCell = (rec.jungTasu ? '중타수' : '') + (rec.jungTasu && memo ? ' ' : '') + memo;
+     중타수·중잠금은 전용 칸이 없어 기타(입고지) 맨 앞에 적는다. */
+  var tag = rec.jungTasu ? '중타수' : (rec.jungLock ? '중잠금' : '');
+  var memoCell = tag + (tag && memo ? ' ' : '') + memo;
   return {
     id: id,
     '보험사': rec.ins === 'DB' ? 'DB' : '현대',
@@ -1685,7 +1695,7 @@ function applyScreenText_(raw) {
     seen[key] = true;
     rows.push(row);
     saved.push({ id: row.id, ins: rec.ins, date: rec.date, time: rec.time, carNo: rec.carNo, model: rec.model,
-      acts: rec.acts, jung: !!rec.jung, jungTasu: !!rec.jungTasu, note: '' });
+      acts: rec.acts, jung: !!rec.jung, jungTasu: !!rec.jungTasu, jungLock: !!rec.jungLock, note: '' });
   }
   if (!rows.length) {
     throw new Error('화면 글자에서 출동 건을 찾지 못했습니다 — 현대해상/DB손해보험 앱의 출동 화면 글자인지 확인해 주세요');
@@ -2372,14 +2382,19 @@ var ChuldoCore = (function () {
     return list;
   }
 
-  /* 중타수 — 중형·대형 타이어 작업을 가리키는 말. 중시동처럼 조치 12칸을 쓰지 않고
-     기타(입고지) 칸에 '중타수'로 적는다. 일반 '타수'·'타이어펑크수리'와는 겹치지 않게
-     '중'·'대형'이 붙은 말만 잡는다. */
-  var JUNG_TASU_RE = /중\s*타\s*수|중형\s*타이어|대형\s*타이어/;
+  /* 중타수 — 중형·대형 타이어 작업. 중시동처럼 조치 12칸을 쓰지 않고
+     기타(입고지) 칸에 '중타수'로 적는다. 11월 현대 엑셀의 '타이어펑크수리(화물)'처럼
+     화물차 타이어 작업도 중타수다. 일반 '타수'·'타이어교체'와는 겹치지 않는다. */
+  var JUNG_TASU_RE = /중\s*타\s*수|중형\s*타이어|대형\s*타이어|타이어\s*펑크[^)\n]{0,6}\(\s*화물\s*\)|\(\s*화물\s*\)\s*타이어\s*펑크/;
 
   /* 중시동 — 중형차 시동 완료(배터리 시동). 조치 12칸 대신 중시동 칸을 켜고
-     기타(입고지)에 '중시동'으로 적는다. '시동'만으로는 잡지 않는다 — 방전·점프와 헷갈리지 않게. */
-  var JUNG_RE = /중\s*시\s*동|중형\s*차?\s*시동/;
+     기타(입고지)에 '중시동'으로 적는다. 11월 현대 엑셀의 '배터리충전(화물)'도 여기로.
+     '시동'만으로는 잡지 않는다 — 방전·점프와 헷갈리지 않게. */
+  var JUNG_RE = /중\s*시\s*동|중형\s*차?\s*시동|충전[^)\n]{0,8}\(\s*화물\s*\)|\(\s*화물\s*\)\s*충전/;
+
+  /* 중잠금 — 화물차 잠금장치 해제(11월 현대 엑셀 '잠금장치해제(화물)').
+     승용차 문 잠금('잠', 10,000원)과 다른 건이라 '잠금장치해제'에 화물이 붙은 것만 잡는다. */
+  var JUNG_LOCK_RE = /중\s*잠\s*금|잠금\s*장치\s*해[제체][^)\n]{0,8}화물|화물[^)\n]{0,8}잠금\s*장치\s*해[제체]/;
 
   function detectJung(text) {
     return JUNG_RE.test(String(text == null ? '' : text));
@@ -2387,6 +2402,10 @@ var ChuldoCore = (function () {
 
   function detectJungTasu(text) {
     return JUNG_TASU_RE.test(String(text == null ? '' : text));
+  }
+
+  function detectJungLock(text) {
+    return JUNG_LOCK_RE.test(String(text == null ? '' : text));
   }
 
   function carNoFrom(s) {
@@ -2707,8 +2726,11 @@ var ChuldoCore = (function () {
     var accident = detectAccident(scope);
     var jungTasu = detectJungTasu(scope);
     var jung = detectJung(scope);   /* 중시동 — 중형차 시동 완료 */
-    if (jung) { acts = []; accident = false; jungTasu = false; }   /* 중시동은 조치 12칸·사고·중타수를 비운다 */
-    else if (jungTasu) { acts = []; accident = false; }
+    var jungLock = detectJungLock(scope);   /* 중잠금 — 화물 잠금장치 해제 */
+    /* 중으로 끝나는 조치(중시동·중타수·중잠금)는 조치 12칸을 비우고 앞의 하나만 남긴다 */
+    if (jung) { acts = []; accident = false; jungTasu = false; jungLock = false; }
+    else if (jungTasu) { acts = []; accident = false; jungLock = false; }
+    else if (jungLock) { acts = []; accident = false; }
     else if (accident && !acts.length) acts = ['견'];   /* 사고 문구만 있고 조치 낱말이 없을 때 */
 
     if (!data.carNo && !modelRaw) return { ok: false, reason: '차번·차종을 찾지 못했습니다.' };
@@ -2725,6 +2747,7 @@ var ChuldoCore = (function () {
       accident: accident,
       jung: jung,
       jungTasu: jungTasu,
+      jungLock: jungLock,
       place: data.place || '',
       date: (data && data.date) || '',   /* 화면 글자에 찍힌 접수일시 */
       time: (data && data.time) || ''
@@ -3038,6 +3061,7 @@ var ChuldoCore = (function () {
         accident: !!p.accident,
         jung: !!p.jung,
         jungTasu: !!p.jungTasu,
+        jungLock: !!p.jungLock,
         srcHash: h
       };
       if (!rec.date) { failed++; return; }
@@ -3332,7 +3356,7 @@ var ChuldoCore = (function () {
 
   /* 한 달 통계 — 이관/취소로 뺀 건은 total·counts에서 빼고 excluded로 따로 센다 */
   function monthStats(records, month, ins) {
-    var counts = {}, total = 0, jung = 0, jungTasu = 0, accident = 0, excluded = 0;
+    var counts = {}, total = 0, jung = 0, jungTasu = 0, jungLock = 0, accident = 0, excluded = 0;
     ACTIONS.forEach(function (a) { counts[a] = 0; });
     (records || []).forEach(function (r) {
       if (!r || !r.date || monthOf(r.date) !== month) return;
@@ -3341,48 +3365,50 @@ var ChuldoCore = (function () {
       total++;
       if (r.jung) jung++;
       if (r.jungTasu) jungTasu++;
+      if (r.jungLock) jungLock++;
       if (r.accident) accident++;
       (r.acts || []).forEach(function (a) { if (counts[a] != null) counts[a]++; });
     });
-    return { total: total, counts: counts, jung: jung, jungTasu: jungTasu, accident: accident, excluded: excluded };
+    return { total: total, counts: counts, jung: jung, jungTasu: jungTasu, jungLock: jungLock, accident: accident, excluded: excluded };
   }
 
   /* 한 장(페이지)의 항목별 합계 — 중시동 행은 조치사항 합계에서 빼고 따로 센다 */
   function pageTotals(rows) {
     var counts = {};
     ACTIONS.forEach(function (a) { counts[a] = 0; });
-    var total = 0, jung = 0, jungTasu = 0, accident = 0;
+    var total = 0, jung = 0, jungTasu = 0, jungLock = 0, accident = 0;
     (rows || []).forEach(function (row) {
       if (!row || !row.rec) return;
       var r = row.rec;
       total++;
       if (r.accident) accident++;
       if (r.jungTasu) { jungTasu++; return; }
+      if (r.jungLock) { jungLock++; return; }
       if (r.jung) { jung++; return; }
       (r.acts || []).forEach(function (a) { if (counts[a] != null) counts[a]++; });
     });
-    return { total: total, jung: jung, jungTasu: jungTasu, accident: accident, counts: counts };
+    return { total: total, jung: jung, jungTasu: jungTasu, jungLock: jungLock, accident: accident, counts: counts };
   }
 
   /* ══════════ 💰 항목별 정산 단가 ══════════
      1건당 금액. 현대·DB 공통 항목과 보험사별 항목을 나눠 두고,
      앱의 [단가 설정]에서 바꾸면 localStorage 에 남는다(기본값 복원 가능).
-     · 중시동·중타수는 20,000원 한 건으로 센다(다른 조치와 겹쳐도 한 번만).
+     · 중시동·중타수·중잠금은 20,000원 한 건으로 센다(다른 조치와 겹쳐도 한 번만).
      · 사고견인(사)은 견과 같은 금액이며, 견+사고로 두 번 세지 않는다.
      · 이관/취소로 뺀 건은 0원(합계에서 제외).
      · 스캔·현출·제휴처럼 단가표에 없는 항목은 0원. */
   var DEFAULT_PRICES = {
     '공통': { '방': 10000, '타/공': 10000, '타/교': 10000, '잠': 10000, '급': 10000, '응': 10000 },
-    '현대': { '구': 28000, '견': 28000, '사고견인': 28000, '타/수': 16000, '중시동': 20000, '중타수': 20000 },
-    'DB': { '구': 30000, '견': 30000, '사고견인': 30000, '타/수': 15000, '중시동': 20000, '중타수': 20000 }
+    '현대': { '구': 28000, '견': 28000, '사고견인': 28000, '타/수': 16000, '중시동': 20000, '중타수': 20000, '중잠금': 20000 },
+    'DB': { '구': 30000, '견': 30000, '사고견인': 30000, '타/수': 15000, '중시동': 20000, '중타수': 20000, '중잠금': 20000 }
   };
 
   /* 단가 설정 화면과 항목별 내역에 쓰는 순서·이름 */
-  var PRICE_ORDER = ['방', '타/공', '타/교', '잠', '급', '응', '구', '견', '사고견인', '타/수', '중시동', '중타수', '거리'];
+  var PRICE_ORDER = ['방', '타/공', '타/교', '잠', '급', '응', '구', '견', '사고견인', '타/수', '중시동', '중타수', '중잠금', '거리'];
   var PRICE_LABEL = { '타/공': '타공', '타/교': '타교', '타/수': '타수', '사고견인': '사고견인(사)', '거리': '거리 추가 수당' };
   var PRICE_GROUPS = {
     '공통': ['방', '타/공', '타/교', '잠', '급', '응'],
-    '보험사별': ['구', '견', '타/수', '중시동', '중타수']
+    '보험사별': ['구', '견', '타/수', '중시동', '중타수', '중잠금']
   };
 
   /* 거리 추가 수당 — 기타(입고지)에 적은 km 로 센다.
@@ -3435,7 +3461,7 @@ var ChuldoCore = (function () {
   function priceUnit(table, ins, key) {
     var t = table || DEFAULT_PRICES;
     var i = ins === 'DB' ? 'DB' : '현대';
-    if (key === '중시동' || key === '중타수') return priceNum(t[i] && t[i][key]);
+    if (key === '중시동' || key === '중타수' || key === '중잠금') return priceNum(t[i] && t[i][key]);
     if (t['공통'] && t['공통'][key] != null) return priceNum(t['공통'][key]);
     return priceNum(t[i] && t[i][key]);
   }
@@ -3447,6 +3473,7 @@ var ChuldoCore = (function () {
     var parts = [];
     if (r.jung) parts.push({ key: '중시동', label: '중시동', amount: priceUnit(table, ins, '중시동') });
     else if (r.jungTasu) parts.push({ key: '중타수', label: '중타수', amount: priceUnit(table, ins, '중타수') });
+    else if (r.jungLock) parts.push({ key: '중잠금', label: '중잠금', amount: priceUnit(table, ins, '중잠금') });
     else {
       var acts = (r.acts || []).filter(function (a, i, arr) { return arr.indexOf(a) === i; });
       acts.forEach(function (a) {
@@ -3456,7 +3483,7 @@ var ChuldoCore = (function () {
         if (amt > 0) parts.push({ key: key, label: priceLabel(key), amount: amt });
       });
     }
-    /* 거리 추가 수당 — 중시동·중타수 건에도 붙는다 */
+    /* 거리 추가 수당 — 중시동·중타수·중잠금 건에도 붙는다 */
     var dist = distancePay(r.memo);
     if (dist > 0) parts.push({ key: '거리', label: '거리 추가 수당', amount: dist, km: distanceKm(r.memo) });
     return parts;
@@ -3473,7 +3500,7 @@ var ChuldoCore = (function () {
     var out = {
       month: month || '', total: 0, count: 0,
       byIns: { '현대': { count: 0, total: 0 }, 'DB': { count: 0, total: 0 } },
-      items: {}, itemList: [], excluded: 0, jung: 0, jungTasu: 0, accident: 0, distance: 0
+      items: {}, itemList: [], excluded: 0, jung: 0, jungTasu: 0, jungLock: 0, accident: 0, distance: 0
     };
     PRICE_ORDER.forEach(function (k) {
       out.items[k] = { key: k, label: priceLabel(k), count: 0, amount: 0 };
@@ -3488,6 +3515,7 @@ var ChuldoCore = (function () {
       out.byIns[i].count++;
       if (r.jung) out.jung++;
       if (r.jungTasu) out.jungTasu++;
+      if (r.jungLock) out.jungLock++;
       if (r.accident) out.accident++;
       var amt = 0;
       priceParts(r, t).forEach(function (p) {
@@ -3532,13 +3560,13 @@ var ChuldoCore = (function () {
   /* 그 달 기록을 CSV로 — 엑셀에서 바로 열리게 BOM을 붙인다 */
   function csvFor(records, month) {
     var rows = (records || []).filter(function (r) { return r && monthOf(r.date) === month; }).sort(sortAsc);
-    var lines = [['날짜', '보험사', '차번', '차종', '조치사항', '중시동', '중타수', '사고견인(사)', '기타(입고지)', '이관/취소'].join(',')];
+    var lines = [['날짜', '보험사', '차번', '차종', '조치사항', '중시동', '중타수', '중잠금', '사고견인(사)', '기타(입고지)', '이관/취소'].join(',')];
     rows.forEach(function (r) {
       lines.push([
         r.date, r.ins || '', r.carNo || '', r.model || '',
         (r.acts || []).join(' '),
-        r.jung ? 'O' : '', r.jungTasu ? 'O' : '', r.accident ? 'O' : '',
-        r.memo || (r.jung ? '중시동' : (r.jungTasu ? '중타수' : '')),
+        r.jung ? 'O' : '', r.jungTasu ? 'O' : '', r.jungLock ? 'O' : '', r.accident ? 'O' : '',
+        r.memo || (r.jung ? '중시동' : (r.jungTasu ? '중타수' : (r.jungLock ? '중잠금' : ''))),
         r.excluded ? 'O' : ''
       ].map(csvCell).join(','));
     });
@@ -3593,7 +3621,7 @@ var ChuldoCore = (function () {
     r = r || {};
     var raw = {
       id: r.id || '', date: r.date, ins: r.ins, carNo: r.carNo, model: r.model, acts: r.acts || [],
-      jung: !!r.jung, jungTasu: !!r.jungTasu, accident: !!r.accident, memo: r.memo || '', ts: r.ts || 0,
+      jung: !!r.jung, jungTasu: !!r.jungTasu, jungLock: !!r.jungLock, accident: !!r.accident, memo: r.memo || '', ts: r.ts || 0,
       updatedAt: r.updatedAt || 0, excluded: !!r.excluded, excludedAt: r.excludedAt || 0
     };
     /* 같은 날짜 안 순서(seq) — 시트에는 전용 열을 만들지 않고 원본JSON 에만 담는다(배포된 코드 그대로 쓸 수 있게).
@@ -3603,8 +3631,9 @@ var ChuldoCore = (function () {
     /* 원문 지문 — 수신함에서 온 기록은 지문을 함께 보관해, 시트를 거쳐 돌아온 줄도
        지운 건인지 알아볼 수 있게 한다 */
     if (hashKey(r.srcHash)) raw.srcHash = hashKey(r.srcHash);
-    /* 중타수는 전용 열이 없어 원본JSON 에 담고, 눈으로도 보이게 기타(입고지) 칸 맨 앞에 적는다 */
-    var memoCell = (r.jungTasu ? '중타수' : '') + (r.jungTasu && r.memo ? ' ' : '') + String(r.memo || '');
+    /* 중타수·중잠금은 전용 열이 없어 원본JSON 에 담고, 눈으로도 보이게 기타(입고지) 칸 맨 앞에 적는다 */
+    var tag = r.jungTasu ? '중타수' : (r.jungLock ? '중잠금' : '');
+    var memoCell = tag + (tag && r.memo ? ' ' : '') + String(r.memo || '');
     return {
       id: String(r.id || ''),
       '보험사': r.ins === 'DB' ? 'DB' : '현대',
@@ -3646,11 +3675,13 @@ var ChuldoCore = (function () {
     });
     var memoCell = String(o['기타(입고지)'] || '');
     var jungTasu = cellOn(o['중타수']) || /중\s*타\s*수/.test(memoCell);
+    var jungLock = cellOn(o['중잠금']) || /중\s*잠\s*금/.test(memoCell);
     return normRecord({
       id: String(o.id || ''), date: o['날짜'], ins: o['보험사'], carNo: o['차번'], model: o['차종'],
       acts: acts, jung: cellOn(o['중시동']) || /중\s*시\s*동/.test(memoCell), jungTasu: jungTasu,
+      jungLock: jungLock,
       accident: cellOn(o['사고견인(사)']),
-      memo: memoCell.replace(/^\s*(?:중\s*시\s*동|중\s*타\s*수)\s*/, ''), excluded: cellOn(o['이관/취소']),
+      memo: memoCell.replace(/^\s*(?:중\s*시\s*동|중\s*타\s*수|중\s*잠\s*금)\s*/, ''), excluded: cellOn(o['이관/취소']),
       updatedAt: sheetTime(o['수정시각'])
     });
   }
@@ -3669,16 +3700,17 @@ var ChuldoCore = (function () {
       carNo: carNo,
       model: normalizeModel(r.model || ''),
       acts: Array.isArray(r.acts) ? r.acts.filter(function (a) { return ACTIONS.indexOf(a) >= 0; }) : [],
-      jung: !!r.jung, jungTasu: !!r.jungTasu, accident: !!r.accident,
+      jung: !!r.jung, jungTasu: !!r.jungTasu, jungLock: !!r.jungLock, accident: !!r.accident,
       memo: String(r.memo || ''), ts: Number(r.ts || 0) || 0, time: normTime(r.time),
       seq: normSeq(r.seq),
       srcHash: hashKey(r.srcHash),
       updatedAt: Number(r.updatedAt || 0) || 0,
       excluded: !!r.excluded, excludedAt: Number(r.excludedAt || 0) || 0
     };
-    /* 중시동·중타수는 조치 12칸을 쓰지 않는다 — 둘 다 켜져 있으면 중시동 하나로 센다 */
-    if (rec.jung) { rec.jungTasu = false; rec.accident = false; rec.acts = []; }
-    else if (rec.jungTasu) { rec.accident = false; rec.acts = []; }
+    /* 중시동·중타수·중잠금은 조치 12칸을 쓰지 않는다 — 겹치면 앞의 하나로 센다 */
+    if (rec.jung) { rec.jungTasu = false; rec.jungLock = false; rec.accident = false; rec.acts = []; }
+    else if (rec.jungTasu) { rec.jungLock = false; rec.accident = false; rec.acts = []; }
+    else if (rec.jungLock) { rec.accident = false; rec.acts = []; }
     else if (rec.accident && !rec.acts.length) rec.acts = ['견'];   /* 사고여도 조치사항은 하나 */
     return rec;
   }
@@ -4076,7 +4108,7 @@ var ChuldoCore = (function () {
   function lsDel(k) { try { localStorage.removeItem(k); } catch (e) { storageOK = false; showStorageWarn(); } }
 
   var DATA = { v: 1, settings: { name: '', inbox: {}, lastInbox: null, sheetUrl: '', sheetToken: '', sheetOff: false, lastSyncAt: 0, lastSyncNote: '', prices: null, lastRestoreAt: 0, lastRestoreNote: '', listOrder: 'asc' }, records: [] };
-  var form = { ins: '현대', acts: [], jung: false, jungTasu: false, accident: false };
+  var form = { ins: '현대', acts: [], jung: false, jungTasu: false, jungLock: false, accident: false };
   var editId = null;
   var parsedTime = { date: '', time: '' };   /* 붙여넣기·화면 글자에서 읽은 접수 시각(HH:MM) */
   var BLOCKED = { keys: [] };   /* 🚫 삭제(취소)해서 다시 담지 않을 건 — chuldo_deleted_keys_v1 */
@@ -4130,15 +4162,16 @@ var ChuldoCore = (function () {
           id: r.id || uid(), date: r.date, ins: r.ins === 'DB' ? 'DB' : '현대',
           carNo: String(r.carNo || ''), model: r.model || '',
           acts: Array.isArray(r.acts) ? r.acts.filter(function (a) { return ACTIONS.indexOf(a) >= 0; }) : [],
-          jung: !!r.jung, jungTasu: !!r.jungTasu, accident: !!r.accident, memo: r.memo || '', ts: r.ts || 0,
+          jung: !!r.jung, jungTasu: !!r.jungTasu, jungLock: !!r.jungLock, accident: !!r.accident, memo: r.memo || '', ts: r.ts || 0,
           time: C.normTime(r.time),
           seq: C.normSeq(r.seq),
           srcHash: C.hashKey(r.srcHash),
           updatedAt: r.updatedAt || 0,
           excluded: !!r.excluded, excludedAt: r.excludedAt || 0
         };
-        if (rec.jung) { rec.jungTasu = false; rec.accident = false; rec.acts = []; }
-        else if (rec.jungTasu) { rec.accident = false; rec.acts = []; }
+        if (rec.jung) { rec.jungTasu = false; rec.jungLock = false; rec.accident = false; rec.acts = []; }
+        else if (rec.jungTasu) { rec.jungLock = false; rec.accident = false; rec.acts = []; }
+        else if (rec.jungLock) { rec.accident = false; rec.acts = []; }
         else if (rec.accident && !rec.acts.length) rec.acts = ['견'];   /* 예전 기록의 조치 2개는 그대로 둔다 */
         return rec;
       });
@@ -4241,11 +4274,11 @@ var ChuldoCore = (function () {
       var d = JSON.parse(raw);
       if (!d || !d.f) return;
       var f = d.f;
-      var meaningful = f.carNo || f.model || (f.acts && f.acts.length) || f.jung || f.jungTasu || f.accident || f.memo;
+      var meaningful = f.carNo || f.model || (f.acts && f.acts.length) || f.jung || f.jungTasu || f.jungLock || f.accident || f.memo;
       if (!meaningful) return;
       form.ins = f.ins === 'DB' ? 'DB' : '현대';
       form.acts = C.oneAct(f.acts || []);   /* 예전 초안에 두 개가 있어도 하나만 */
-      form.jung = !!f.jung; form.jungTasu = !!f.jungTasu; form.accident = !!f.accident;
+      form.jung = !!f.jung; form.jungTasu = !!f.jungTasu; form.jungLock = !!f.jungLock; form.accident = !!f.accident;
       if (f.date) $('fDate').value = f.date;
       $('fCarNo').value = f.carNo || '';
       $('fModel').value = f.model || '';
@@ -4267,6 +4300,7 @@ var ChuldoCore = (function () {
       acts: form.acts.slice(),
       jung: form.jung,
       jungTasu: form.jungTasu,
+      jungLock: form.jungLock,
       accident: form.accident,
       memo: ($('fMemo').value || '').trim()
     };
@@ -4281,8 +4315,9 @@ var ChuldoCore = (function () {
     });
     $('fJung').classList.toggle('on', form.jung);
     $('fJungTasu').classList.toggle('on', form.jungTasu);
+    $('fJungLock').classList.toggle('on', form.jungLock);
     $('fSago').classList.toggle('on', form.accident);
-    $('actGrid').classList.toggle('dim', form.jung || form.jungTasu);
+    $('actGrid').classList.toggle('dim', form.jung || form.jungTasu || form.jungLock);
   }
 
   function setEditMode(on) {
@@ -4323,7 +4358,7 @@ var ChuldoCore = (function () {
     $('fCarNo').value = '';
     $('fModel').value = '';
     $('fMemo').value = '';
-    form.acts = []; form.jung = false; form.jungTasu = false; form.accident = false;
+    form.acts = []; form.jung = false; form.jungTasu = false; form.jungLock = false; form.accident = false;
     editId = null;
     parsedTime = { date: '', time: '' };
     if (!keepDate) $('fDate').value = todayStr();
@@ -4348,6 +4383,7 @@ var ChuldoCore = (function () {
     form.acts = res.acts.slice();
     form.jung = !!res.jung;
     form.jungTasu = !!res.jungTasu;
+    form.jungLock = !!res.jungLock;
     form.accident = !!res.accident;
     if (res.carNo) $('fCarNo').value = res.carNo;
     if (res.date) $('fDate').value = res.date;   /* 화면에 찍힌 접수일시 */
@@ -4362,6 +4398,7 @@ var ChuldoCore = (function () {
     if (res.model) bits.push('차종 <b>' + esc(res.model) + '</b>');
     if (res.jung) bits.push('<b style="color:#5a34c9">중시동</b> (중형차 시동 완료 · 기타(입고지)에 적힙니다)');
     else if (res.jungTasu) bits.push('<b style="color:#5a34c9">중타수</b> (기타(입고지)에 적힙니다)');
+    else if (res.jungLock) bits.push('<b style="color:#5a34c9">중잠금</b> (화물 잠금장치 해제 · 기타(입고지)에 적힙니다)');
     else bits.push(res.acts.length ? '조치 <b>' + res.acts.map(esc).join(' · ') + '</b>' : '<span style="color:#a15c00">조치를 못 골랐습니다 — 직접 눌러 주세요</span>');
     if (res.accident) bits.push('<b style="color:#b3261e">사고견인(사)</b>');
     if (res.place) bits.push('<span style="color:#5b6676">' + esc(res.place) + '</span>');
@@ -4388,7 +4425,7 @@ var ChuldoCore = (function () {
       r.added.forEach(function (rec, i) {
         var nr = {
           id: uid(), ts: now + i, date: rec.date, ins: rec.ins, carNo: rec.carNo,
-          model: rec.model, acts: rec.acts, jung: !!rec.jung, jungTasu: !!rec.jungTasu, accident: !!rec.accident, memo: '',
+          model: rec.model, acts: rec.acts, jung: !!rec.jung, jungTasu: !!rec.jungTasu, jungLock: !!rec.jungLock, accident: !!rec.accident, memo: '',
           time: rec.time || '',   /* 문자 도장·화면 글자에 찍힌 시각 */
           seq: 0,
           srcHash: rec.srcHash || '',   /* 원문 지문 — 지운 뒤 날짜가 달라져도 다시 담지 않게 */
@@ -4636,24 +4673,26 @@ var ChuldoCore = (function () {
     var accident = !!(p && p.accident);
     var jung = !!(p && p.jung);
     var jungTasu = !!(p && p.jungTasu);
-    if (jung) { acts = []; accident = false; jungTasu = false; }
-    else if (jungTasu) { acts = []; accident = false; }
+    var jungLock = !!(p && p.jungLock);
+    if (jung) { acts = []; accident = false; jungTasu = false; jungLock = false; }
+    else if (jungTasu) { acts = []; accident = false; jungLock = false; }
+    else if (jungLock) { acts = []; accident = false; }
     else if (accident && !acts.length) acts = ['견'];   /* 조치사항은 하나만 */
-    var incomplete = !p || !p.ok || !p.carNo || (!acts.length && !jung && !jungTasu);
+    var incomplete = !p || !p.ok || !p.carNo || (!acts.length && !jung && !jungTasu && !jungLock);
 
     if (incomplete) {
       editId = null; setEditMode(false);
       $('pasteBox').value = info.msg;
       form.ins = ins;
       form.acts = acts.slice();
-      form.jung = jung; form.jungTasu = jungTasu;
+      form.jung = jung; form.jungTasu = jungTasu; form.jungLock = jungLock;
       form.accident = accident;
       $('fDate').value = date;
       $('fCarNo').value = (p && p.carNo) ? p.carNo : '';
       $('fModel').value = (p && p.model) ? p.model : '';
       syncForm(); saveDraft(); setTab('input');
       var why = !p || !p.ok ? '문자를 알아보지 못했습니다' : (!p.carNo ? '차번이 없습니다' : '조치사항을 못 골랐습니다');
-      if (jung || jungTasu) why = '차번을 확인해 주세요';
+      if (jung || jungTasu || jungLock) why = '차번을 확인해 주세요';
       showBanner('warn', '⚠️ 자동 등록하지 못했습니다 — ' + esc(why) +
         '<br><span class="ab-sub">아래 폼에 미리 채워 두었습니다. 확인·수정하고 <b>저장</b>을 눌러 주세요.</span>');
       return;
@@ -4674,7 +4713,7 @@ var ChuldoCore = (function () {
 
     var rec = {
       id: uid(), ts: Date.now(), date: date, ins: ins, carNo: p.carNo,
-      model: p.model || '', acts: acts, jung: jung, jungTasu: jungTasu, accident: accident, memo: '',
+      model: p.model || '', acts: acts, jung: jung, jungTasu: jungTasu, jungLock: jungLock, accident: accident, memo: '',
       time: String(info.time || (p && p.time) || ''),   /* 화면 글자에 찍힌 접수 시각 */
       seq: 0,
       srcHash: srcHash,
@@ -4685,7 +4724,7 @@ var ChuldoCore = (function () {
     recordChanged(rec);
     saveData(); refreshAll(); setTab('input');
     showBanner('', '✅ 자동 등록됨: <b>' + esc(rec.carNo) + '</b> · ' + esc(rec.model || '') + ' · ' +
-      esc(jung ? '중시동' : (jungTasu ? '중타수' : acts.join('·'))) + (rec.accident ? ' <b style="color:#b3261e">사고견인(사)</b>' : '') +
+      esc(jung ? '중시동' : (jungTasu ? '중타수' : (jungLock ? '중잠금' : acts.join('·')))) + (rec.accident ? ' <b style="color:#b3261e">사고견인(사)</b>' : '') +
       '<br><span class="ab-sub">' + esc(fmtDay(rec.date)) + ' ' + esc(rec.ins) + '</span>', rec.id);
   }
 
@@ -5362,13 +5401,14 @@ var ChuldoCore = (function () {
       return;
     }
     if (!f.date) { toast('날짜를 선택해 주세요'); return; }
-    if (f.jung || f.jungTasu) { f.acts = []; f.accident = false; }
-    /* 기타(입고지)에 손으로 '중시동'·'중타수'라고 적었으면 적은 그대로 그 칸으로 옴긴다
+    if (f.jung || f.jungTasu || f.jungLock) { f.acts = []; f.accident = false; }
+    /* 기타(입고지)에 손으로 '중시동'·'중타수'·'중잠금'이라고 적었으면 적은 그대로 그 칸으로 옴긴다
        (다른 조치·사고를 고르지 않았을 때만 — 그대로 두면 '조치 없음'·0원이 되던 자리) */
-    if (!f.jung && !f.jungTasu && !f.acts.length && !f.accident) {
+    if (!f.jung && !f.jungTasu && !f.jungLock && !f.acts.length && !f.accident) {
       var mc = String(f.memo || '');
       if (/중\s*시\s*동/.test(mc)) { f.jung = true; f.memo = mc.replace(/중\s*시\s*동\s*/, '').trim(); }
       else if (/중\s*타\s*수/.test(mc)) { f.jungTasu = true; f.memo = mc.replace(/중\s*타\s*수\s*/, '').trim(); }
+      else if (/중\s*잠\s*금/.test(mc)) { f.jungLock = true; f.memo = mc.replace(/중\s*잠\s*금\s*/, '').trim(); }
     }
     if (f.accident && !f.acts.length) f.acts = ['견'];   /* 사고는 조치와 별개 — 조치를 더 붙이지 않는다 */
 
@@ -5381,7 +5421,7 @@ var ChuldoCore = (function () {
         var movedDay = r.date !== f.date;
         var oldDate = r.date;
         r.date = f.date; r.ins = f.ins; r.carNo = f.carNo; r.model = f.model;
-        r.acts = f.acts; r.jung = f.jung; r.jungTasu = f.jungTasu; r.accident = f.accident; r.memo = f.memo;
+        r.acts = f.acts; r.jung = f.jung; r.jungTasu = f.jungTasu; r.jungLock = f.jungLock; r.accident = f.accident; r.memo = f.memo;
         if (movedDay) {
           r.seq = 0;
           r.time = (parsedTime.time && parsedTime.date === f.date) ? parsedTime.time
@@ -5396,7 +5436,7 @@ var ChuldoCore = (function () {
       var nowMs = Date.now();
       saved = {
         id: uid(), ts: nowMs, date: f.date, ins: f.ins, carNo: f.carNo, model: f.model,
-        acts: f.acts, jung: f.jung, jungTasu: f.jungTasu, accident: f.accident, memo: f.memo,
+        acts: f.acts, jung: f.jung, jungTasu: f.jungTasu, jungLock: f.jungLock, accident: f.accident, memo: f.memo,
         time: parsedTime.time && parsedTime.date === f.date ? parsedTime.time   /* 붙여넣은 글자의 접수 시각 */
           : (f.date === todayStr(new Date(nowMs)) ? nowHHMM(nowMs) : ''),       /* 아니면 오늘 건은 지금 시각 */
 
@@ -5405,7 +5445,7 @@ var ChuldoCore = (function () {
       DATA.records.push(saved);
       C.placeRecord(DATA.records, saved).changed.forEach(function (x) { seqChanged.push(x); });   /* 손으로 바꾼 날은 제 시각 자리에 */
       var todayCount = DATA.records.filter(function (x) { return x.date === f.date; }).length;
-      var label = f.jung ? '중시동' : (f.jungTasu ? '중타수' : (f.acts.join('·') || '기록'));
+      var label = f.jung ? '중시동' : (f.jungTasu ? '중타수' : (f.jungLock ? '중잠금' : (f.acts.join('·') || '기록')));
       if (f.accident) label += '(사고)';
       toast('저장 · ' + f.carNo + ' ' + (f.model || '') + ' ' + label + ' (이 날 ' + todayCount + '건)');
     }
@@ -5445,7 +5485,7 @@ var ChuldoCore = (function () {
       '</div>' +
       (rows ? '<table class="settle-table"><thead><tr><th>항목</th><th>건수</th><th>금액</th></tr></thead><tbody>' +
         rows + '</tbody></table>' : '') +
-      '<p class="note">단가는 아래 <b>단가 설정</b>에서 바꿀 수 있습니다. 중시동·중타수는 한 건으로, 사고견인(사)은 견 1건으로 계산합니다.<br>거리 수당은 기타(입고지)에 적은 km 로 셈합니다 — 10km 까지 0원, 넘은 1km 마다 2,000원.</p>' +
+      '<p class="note">단가는 아래 <b>단가 설정</b>에서 바꿀 수 있습니다. 중시동·중타수·중잠금은 한 건으로, 사고견인(사)은 견 1건으로 계산합니다.<br>거리 수당은 기타(입고지)에 적은 km 로 셈합니다 — 10km 까지 0원, 넘은 1km 마다 2,000원.</p>' +
       '</div>';
   }
 
@@ -5529,8 +5569,8 @@ var ChuldoCore = (function () {
       '<div class="stats-big"><span class="n">' + st.total + '</span><span class="u">건 · ' +
       parseInt(month.slice(5), 10) + '월' + (filter ? ' · ' + filter : '') + '</span></div>' +
       '<div class="badges">' + badges + '</div>' +
-      (st.jung || st.jungTasu || st.accident ? '<p class="note">중시동 ' + st.jung + '건' +
-        (st.jungTasu ? ' · 중타수 ' + st.jungTasu + '건' : '') +
+      (st.jung || st.jungTasu || st.jungLock || st.accident ? '<p class="note">중시동 ' + st.jung + '건' +
+        ' · 중타수 ' + st.jungTasu + '건 · 중잠금 ' + st.jungLock + '건' +
         (st.accident ? ' · 사고견인(사) ' + st.accident + '건' : '') + '</p>' : '') +
       (st.excluded ? '<p class="note">🚫 이관/취소 ' + st.excluded + '건 제외 — 위 건수와 인쇄 합계에 들어가지 않았습니다.</p>' : '') +
       settleHTML(settle);
@@ -5557,7 +5597,8 @@ var ChuldoCore = (function () {
           var amt = C.priceOf(r, DATA.settings.prices);
           var actsTxt = r.jung ? '<span style="color:#5a34c9" title="중형차 시동 완료(배터리 시동)">중시동</span>'
             : (r.jungTasu ? '<span style="color:#5a34c9" title="중형 타이어 작업">중타수</span>'
-              : ((r.acts || []).join(' · ') || '<span style="color:#98a2b3">조치 미선택</span>'));
+              : (r.jungLock ? '<span style="color:#5a34c9" title="화물 잠금장치 해제">중잠금</span>'
+                : ((r.acts || []).join(' · ') || '<span style="color:#98a2b3">조치 미선택</span>')));
           html += '<div class="rec' + (r.excluded ? ' off' : '') + '" data-id="' + r.id + '">' +
             '<div class="rmove">' +
             '<button type="button" data-act="up" aria-label="위로 이동" title="위로"' + (ri === 0 ? ' disabled' : '') + '>▲</button>' +
@@ -5603,7 +5644,7 @@ var ChuldoCore = (function () {
         '<td class="c-memo"></td></tr>';
     }
     var r = row.rec;
-    var bare = !!(r.jung || r.jungTasu);   /* 조치 12칸을 쓰지 않는 건 */
+    var bare = !!(r.jung || r.jungTasu || r.jungLock);   /* 조치 12칸을 쓰지 않는 건(중시동·중타수·중잠금) */
     var acts = bare ? [] : C.applyAccident(r.acts || [], r.accident);
     var cells = ACTIONS.map(function (l) {
       var on = acts.indexOf(l) >= 0;
@@ -5612,7 +5653,7 @@ var ChuldoCore = (function () {
         '<span class="mk' + (on ? ' on' : '') + '">' +
         (isSago ? '<i class="sa">사</i>' : '') + l + '</span></td>';
     }).join('');
-    var memo = (r.jung ? '중시동' : (r.jungTasu ? '중타수' : '')) +
+    var memo = (r.jung ? '중시동' : (r.jungTasu ? '중타수' : (r.jungLock ? '중잠금' : ''))) +
       (bare && r.memo ? ' ' : '') + (r.memo || '');
     return '<tr>' +
       '<td class="c-date">' + (row.showDate ? row.day : '') + '</td>' +
@@ -5632,6 +5673,7 @@ var ChuldoCore = (function () {
     var extra = [];
     if (t.jung) extra.push('중시동 ' + t.jung);
     if (t.jungTasu) extra.push('중타수 ' + t.jungTasu);
+    if (t.jungLock) extra.push('중잠금 ' + t.jungLock);
     if (t.accident) extra.push('사고 ' + t.accident);
     var memo = blank ? '' : '총 ' + t.total + '건' + (extra.length ? ' (' + extra.join(', ') + ')' : '');
     return '<tr class="sum-row">' +
@@ -5943,6 +5985,7 @@ var ChuldoCore = (function () {
     $('printCount').innerHTML = ins + ' · ' + parseInt(month.slice(5), 10) + '월 <b>' + stp.total + '건</b>' +
       (stp.excluded ? ' (이관/취소 ' + stp.excluded + '건 제외)' : '') +
       (stp.jungTasu ? ' · 중타수 ' + stp.jungTasu + '건' : '') +
+      (stp.jungLock ? ' · 중잠금 ' + stp.jungLock + '건' : '') +
       (stp.accident ? ' · 사고견인(사) ' + stp.accident + '건' : '') +
       ' → ' + (withCover ? '표지 1장 + 일지 ' : '') + pages.length + '장' +
       (withCover ? ' = 총 ' + (pages.length + 1) + '장' : '') + '으로 인쇄됩니다.';
@@ -6161,15 +6204,16 @@ var ChuldoCore = (function () {
           id: r.id || uid(), date: r.date, ins: r.ins === 'DB' ? 'DB' : '현대',
           carNo: String(r.carNo), model: r.model || '',
           acts: Array.isArray(r.acts) ? r.acts.filter(function (a) { return ACTIONS.indexOf(a) >= 0; }) : [],
-          jung: !!r.jung, jungTasu: !!r.jungTasu, accident: !!r.accident, memo: r.memo || '', ts: r.ts || 0,
+          jung: !!r.jung, jungTasu: !!r.jungTasu, jungLock: !!r.jungLock, accident: !!r.accident, memo: r.memo || '', ts: r.ts || 0,
           time: C.normTime(r.time),
           seq: C.normSeq(r.seq),
           srcHash: C.hashKey(r.srcHash),
           updatedAt: r.updatedAt || 0,
           excluded: !!r.excluded, excludedAt: r.excludedAt || 0
         };
-        if (norm.jung) { norm.jungTasu = false; norm.accident = false; norm.acts = []; }
-        else if (norm.jungTasu) { norm.accident = false; norm.acts = []; }
+        if (norm.jung) { norm.jungTasu = false; norm.jungLock = false; norm.accident = false; norm.acts = []; }
+        else if (norm.jungTasu) { norm.jungLock = false; norm.accident = false; norm.acts = []; }
+        else if (norm.jungLock) { norm.accident = false; norm.acts = []; }
         else if (norm.accident && !norm.acts.length) norm.acts = ['견'];
         var ex = DATA.records.find(function (x) { return x.id === norm.id; });
         if (ex) { Object.assign(ex, norm); updated++; touched.push(ex); }
@@ -6472,12 +6516,17 @@ var ChuldoCore = (function () {
     });
     $('fJung').addEventListener('click', function () {
       form.jung = !form.jung;
-      if (form.jung) { form.jungTasu = false; form.acts = []; form.accident = false; }
+      if (form.jung) { form.jungTasu = false; form.jungLock = false; form.acts = []; form.accident = false; }
       syncForm(); saveDraft();
     });
     $('fJungTasu').addEventListener('click', function () {
       form.jungTasu = !form.jungTasu;
-      if (form.jungTasu) { form.jung = false; form.acts = []; form.accident = false; }
+      if (form.jungTasu) { form.jung = false; form.jungLock = false; form.acts = []; form.accident = false; }
+      syncForm(); saveDraft();
+    });
+    $('fJungLock').addEventListener('click', function () {
+      form.jungLock = !form.jungLock;
+      if (form.jungLock) { form.jung = false; form.jungTasu = false; form.acts = []; form.accident = false; }
       syncForm(); saveDraft();
     });
     $('fSago').addEventListener('click', function () {
@@ -6632,6 +6681,7 @@ var ChuldoCore = (function () {
         form.acts = (rec.acts || []).slice();
         form.jung = !!rec.jung;
         form.jungTasu = !!rec.jungTasu;
+        form.jungLock = !!rec.jungLock;
         form.accident = !!rec.accident;
         $('fDate').value = rec.date;
         $('fCarNo').value = rec.carNo;
@@ -6692,6 +6742,7 @@ var ChuldoCore = (function () {
         toggleExcluded(id);
       } else if (what === 'edit') {
         form.ins = r.ins; form.acts = (r.acts || []).slice(); form.jung = !!r.jung; form.jungTasu = !!r.jungTasu;
+        form.jungLock = !!r.jungLock;
         form.accident = !!r.accident;
         $('fDate').value = r.date; $('fCarNo').value = r.carNo; $('fModel').value = r.model || ''; $('fMemo').value = r.memo || '';
         editId = r.id; syncForm(); setEditMode(true); saveDraft();
