@@ -1652,8 +1652,9 @@ function gsScreenRow_(rec, old) {
   if (base.srcHash) raw.srcHash = String(base.srcHash);
   if (base.excluded) { raw.excluded = true; raw.excludedAt = Number(base.excludedAt || 0) || now; }
 
-  var memoWord = rec.jung ? '중시동' : (rec.jungTasu ? '중타수' : '');
-  var memoCell = memoWord + (memoWord && memo ? ' ' : '') + memo;
+  /* 중시동은 전용 칸('중시동' O)에 적히므로 기타(입고지)에는 싣지 않는다(앱이 시트로 보내는 줄과 같은 모양).
+     중타수는 전용 칸이 없어 기타(입고지) 맨 앞에 적는다. */
+  var memoCell = (rec.jungTasu ? '중타수' : '') + (rec.jungTasu && memo ? ' ' : '') + memo;
   return {
     id: id,
     '보험사': rec.ins === 'DB' ? 'DB' : '현대',
