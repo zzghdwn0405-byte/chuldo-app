@@ -626,9 +626,13 @@ html.need-lock body>.app,html.need-lock body>.tabbar{visibility:hidden!important
           <button type="button" data-f="현대">현대</button>
           <button type="button" data-f="DB">DB</button>
         </div>
-        <div class="seg small" id="lOrder" style="flex:0 0 auto;width:auto" aria-label="목록 정렬">
-          <button type="button" data-o="asc">과거순</button>
+      </div>
+      <!-- ↕️ 목록 정렬 — 날짜도, 같은 날짜 안 출동 건도 최신순(기본)/과거순. 인쇄·시트는 늘 과거순 -->
+      <div class="date-row" style="gap:8px;margin-top:8px">
+        <span style="flex:0 0 auto;font-size:13px;font-weight:800;color:#5b6676">↕️ 정렬</span>
+        <div class="seg small" id="lOrder" style="flex:1 1 auto" aria-label="목록 정렬">
           <button type="button" data-o="desc" class="on">최신순</button>
+          <button type="button" data-o="asc">과거순</button>
         </div>
       </div>
       <!-- 📅 날짜로 보기 — 그 달 기록이 있는 날짜를 눌러 그날 출동만 본다 -->
@@ -5701,18 +5705,22 @@ var ChuldoCore = (function () {
       recs.forEach(function (r) { (byDate[r.date] = byDate[r.date] || []).push(r); });
       var html = '<p class="note" style="margin:12px 2px 0">↕️ 같은 날짜 안 순서는 <b>▲</b>·<b>▼</b> 로 바꿉니다.' +
         (filter ? ' 필터(<b>' + esc(filter) + '</b>)를 켜 둔 채로도 <b>화면에 보이는 그 날 기록끼리</b> 자리를 바꿉니다.' : '') +
-        ' 바꾼 순서 그대로 <b>A4 인쇄</b>와 <b>시트 백업</b>에 남습니다.</p>';
+        ' 바꾼 순서는 <b>A4 인쇄</b>·<b>시트 백업</b>에도 그대로 남습니다 — 인쇄는 늘 과거순(그 날 먼저 한 출동이 위)입니다.</p>';
       var dayKeys = Object.keys(byDate).sort();
       if (ui.listOrder !== 'asc') dayKeys.reverse();   /* 목록 기본은 최신순 — 말일이 위, 1일이 아래 */
+      /* 같은 날짜 안 그리는 차례 — 최신순이면 최근 출동이 위, 과거순이면 인쇄와 같은 순서.
+         화면에 그리는 차례만 뒤집는다(기록 배열·seq·A4 인쇄·시트 백업 순서는 그대로). */
+      var rowsDescView = ui.listOrder !== 'asc';
       dayKeys.forEach(function (d) {
         var day = parseInt(d.slice(8, 10), 10);
         var rowsD = byDate[d];
+        var rowsView = rowsDescView ? rowsD.slice().reverse() : rowsD;
         var activeN = rowsD.filter(function (r) { return !r.excluded; }).length;
         var offN = rowsD.length - activeN;
         html += '<div style="margin:14px 2px 4px;font-size:13px;font-weight:800;color:#5b6676">' +
           parseInt(d.slice(5, 7), 10) + '/' + day + ' · ' + activeN + '건' +
           (offN ? ' · 이관/취소 ' + offN : '') + '</div>';
-        rowsD.forEach(function (r, ri) {
+        rowsView.forEach(function (r, ri) {
           var amt = C.priceOf(r, DATA.settings.prices);
           var actsTxt = r.jung ? '<span style="color:#5a34c9" title="중형차 시동 완료(배터리 시동)">중시동</span>'
             : (r.jungTasu ? '<span style="color:#5a34c9" title="중형 타이어 작업">중타수</span>'
@@ -5721,7 +5729,7 @@ var ChuldoCore = (function () {
           html += '<div class="rec' + (r.excluded ? ' off' : '') + '" data-id="' + r.id + '">' +
             '<div class="rmove">' +
             '<button type="button" data-act="up" aria-label="위로 이동" title="위로"' + (ri === 0 ? ' disabled' : '') + '>▲</button>' +
-            '<button type="button" data-act="down" aria-label="아래로 이동" title="아래로"' + (ri === rowsD.length - 1 ? ' disabled' : '') + '>▼</button>' +
+            '<button type="button" data-act="down" aria-label="아래로 이동" title="아래로"' + (ri === rowsView.length - 1 ? ' disabled' : '') + '>▼</button>' +
             '</div>' +
             '<div class="rmain">' +
             '<div class="l1">' +
@@ -6881,7 +6889,13 @@ var ChuldoCore = (function () {
       var r = DATA.records.find(function (x) { return x.id === id; });
       if (!r) return;
       var what = btn.getAttribute('data-act');
-      if (what === 'up' || what === 'down') { moveRecord(id, what === 'up' ? -1 : 1); return; }
+      if (what === 'up' || what === 'down') {
+        /* 화면이 최신순이면 ▲ 는 인쇄(과거순)에서 한 칸 뒤로 — 어느 정렬이든 누른 방향 그대로 화면에서 움직인다 */
+        var asc = ui.listOrder === 'asc';
+        var step = (asc && what === 'up') || (!asc && what === 'down') ? -1 : 1;
+        moveRecord(id, step);
+        return;
+      }
       if (what === 'excl') {
         toggleExcluded(id);
       } else if (what === 'edit') {
