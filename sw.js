@@ -1,8 +1,8 @@
 /* 출동일지 서비스 워커
    · 앱 셸(HTML·manifest·아이콘)만 캐시해서 오프라인에서도 열린다.
-   · 화면(index.html)은 네트워크 우선 — 새 버전을 올리면 바로 반영된다.
+   · 화면(index.html)은 네트워크 우선, 브라우저 HTTP 캐시도 건너뛰어 새 버전을 올리면 바로 반영된다.
    · 구글 시트(Apps Script) 호출은 캐시하지 않고 네트워크로만 통과시킨다. */
-var CACHE = 'chuldo-shell-v10';
+var CACHE = 'chuldo-shell-v11';
 var SHELL = [
   './',
   './index.html',
@@ -14,6 +14,20 @@ var SHELL = [
 ];
 /* 캐시하면 안 되는 곳 (시트 백업 API) */
 var NO_CACHE_HOSTS = ['script.google.com', 'script.googleusercontent.com'];
+
+/* 화면 이동 요청을 브라우저 HTTP 캐시에 기대지 않고 받아오는 요청으로 바꿔 준다.
+   (요청 객체를 그대로 못 쓰는 브라우저가 있으면 주소로 새로 만든다) */
+function networkNoStore(req) {
+  try {
+    return new Request(req, { cache: 'no-store' });
+  } catch (e) {
+    try {
+      return new Request(req.url, { cache: 'no-store', credentials: 'same-origin' });
+    } catch (e2) {
+      return req;
+    }
+  }
+}
 
 self.addEventListener('install', function (event) {
   event.waitUntil(
@@ -48,10 +62,12 @@ self.addEventListener('fetch', function (event) {
   if (url.origin !== self.location.origin) return;
   if (NO_CACHE_HOSTS.indexOf(url.hostname) >= 0) return;
 
-  /* 화면 이동: 네트워크 우선, 실패하면 캐시된 앱 셸 */
+  /* 화면 이동: 네트워크 우선, 실패하면 캐시된 앱 셸
+     — 브라우저 HTTP 캐시(깃허브 페이지 max-age=600)까지 건너뛰고
+       늘 서버의 최신 index.html 을 받아온다. */
   if (req.mode === 'navigate') {
     event.respondWith(
-      fetch(req).then(function (res) {
+      fetch(networkNoStore(req)).then(function (res) {
         if (res && res.ok) {
           var copy = res.clone();
           caches.open(CACHE).then(function (c) { c.put('./index.html', copy); });

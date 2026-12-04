@@ -7509,7 +7509,20 @@ var ChuldoCore = (function () {
 <script>
 if ('serviceWorker' in navigator && location.protocol.indexOf('http') === 0) {
   window.addEventListener('load', function () {
-    navigator.serviceWorker.register('sw.js', { scope: './' }).catch(function () {});
+    /* 새 서비스 워커가 활성화되면(이미 이 앱을 쓰던 화면일 때만) 한 번 새로고침해
+       새 화면으로 바꾼다. 처음 설치·이미 새로고침한 경우는 건너뛴다. */
+    var hadController = !!navigator.serviceWorker.controller;
+    var reloaded = false;
+    try {
+      navigator.serviceWorker.addEventListener('controllerchange', function () {
+        if (!hadController || reloaded) return;
+        reloaded = true;
+        hadController = true;
+        location.reload();
+      });
+    } catch (e) {}
+    /* updateViaCache: 'none' — sw.js 자체를 HTTP 캐시에서 읽지 않고 늘 서버에서 확인한다 */
+    navigator.serviceWorker.register('sw.js', { scope: './', updateViaCache: 'none' }).catch(function () {});
   });
 }
 </script>
