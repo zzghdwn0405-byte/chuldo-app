@@ -627,8 +627,8 @@ html.need-lock body>.app,html.need-lock body>.tabbar{visibility:hidden!important
           <button type="button" data-f="DB">DB</button>
         </div>
         <div class="seg small" id="lOrder" style="flex:0 0 auto;width:auto" aria-label="목록 정렬">
-          <button type="button" data-o="asc" class="on">과거순</button>
-          <button type="button" data-o="desc">최신순</button>
+          <button type="button" data-o="asc">과거순</button>
+          <button type="button" data-o="desc" class="on">최신순</button>
         </div>
       </div>
       <!-- 📅 날짜로 보기 — 그 달 기록이 있는 날짜를 눌러 그날 출동만 본다 -->
@@ -4134,12 +4134,12 @@ var ChuldoCore = (function () {
   function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) { storageOK = false; showStorageWarn(); } }
   function lsDel(k) { try { localStorage.removeItem(k); } catch (e) { storageOK = false; showStorageWarn(); } }
 
-  var DATA = { v: 1, settings: { name: '', inbox: {}, lastInbox: null, sheetUrl: '', sheetToken: '', sheetOff: false, lastSyncAt: 0, lastSyncNote: '', prices: null, lastRestoreAt: 0, lastRestoreNote: '', listOrder: 'asc' }, records: [] };
+  var DATA = { v: 1, settings: { name: '', inbox: {}, lastInbox: null, sheetUrl: '', sheetToken: '', sheetOff: false, lastSyncAt: 0, lastSyncNote: '', prices: null, lastRestoreAt: 0, lastRestoreNote: '', listOrder: 'desc', listOrderV: 2 }, records: [] };
   var form = { ins: '현대', acts: [], jung: false, jungTasu: false, jungLock: false, accident: false };
   var editId = null;
   var parsedTime = { date: '', time: '' };   /* 붙여넣기·화면 글자에서 읽은 접수 시각(HH:MM) */
   var BLOCKED = { keys: [] };   /* 🚫 삭제(취소)해서 다시 담지 않을 건 — chuldo_deleted_keys_v1 */
-  var ui = { tab: 'input', listFilter: '', printIns: '현대', listOrder: 'asc', listDay: '' };
+  var ui = { tab: 'input', listFilter: '', printIns: '현대', listOrder: 'desc', listDay: '' };
 
   /* ── 날짜 도우미 ── */
   function pad(n) { return (n < 10 ? '0' : '') + n; }
@@ -4215,7 +4215,10 @@ var ChuldoCore = (function () {
         prices: (st.prices && typeof st.prices === 'object') ? C.normPrices(st.prices) : null,
         lastRestoreAt: Number(st.lastRestoreAt || 0) || 0,
         lastRestoreNote: st.lastRestoreNote || '',
-        listOrder: st.listOrder === 'desc' ? 'desc' : 'asc'
+        /* 목록 기본 정렬은 최신순(2026-12-04 "최근꺼를"). 예전 기본값('asc')을 저장해 둔 폰은
+           한 번만 최신순으로 옮기고(listOrderV), 쓰는 사람이 '과거순'을 다시 고르면 그 선택은 지킨다. */
+        listOrder: (Number(st.listOrderV) >= 2 && st.listOrder === 'asc') ? 'asc' : 'desc',
+        listOrderV: 2
       };
     } catch (e) { /* 깨진 데이터는 무시 */ }
   }
@@ -5590,6 +5593,7 @@ var ChuldoCore = (function () {
     Object.keys(cnt).forEach(function (d) { daySet[d] = 1; });
     Object.keys(off).forEach(function (d) { daySet[d] = 1; });   /* 이관/취소만 있는 날도 칩을 둔다 */
     var days = Object.keys(daySet).sort();
+    if (ui.listOrder !== 'asc') days.reverse();   /* 목록이 최신순이면 칩도 최근 날짜부터 */
     var today = todayStr();
     var allN = 0;
     days.forEach(function (d) { allN += cnt[d] || 0; });
@@ -5681,7 +5685,7 @@ var ChuldoCore = (function () {
         (filter ? ' 필터(<b>' + esc(filter) + '</b>)를 켜 둔 채로도 <b>화면에 보이는 그 날 기록끼리</b> 자리를 바꿉니다.' : '') +
         ' 바꾼 순서 그대로 <b>A4 인쇄</b>와 <b>시트 백업</b>에 남습니다.</p>';
       var dayKeys = Object.keys(byDate).sort();
-      if (ui.listOrder !== 'asc') dayKeys.reverse();   /* 기본은 과거순 — 1일이 위, 말일이 아래 */
+      if (ui.listOrder !== 'asc') dayKeys.reverse();   /* 목록 기본은 최신순 — 말일이 위, 1일이 아래 */
       dayKeys.forEach(function (d) {
         var day = parseInt(d.slice(8, 10), 10);
         var rowsD = byDate[d];
@@ -6572,10 +6576,11 @@ var ChuldoCore = (function () {
     window.scrollTo({ top: 0, behavior: 'auto' });
   }
 
-  /* 목록 날짜 블록 순서 — 과거순(1일→말일, 기본) / 최신순(말일→1일) */
+  /* 목록 날짜 블록 순서 — 최신순(말일→1일, 기본) / 과거순(1일→말일). 인쇄·시트는 늘 과거순 그대로다. */
   function setListOrder(o) {
     ui.listOrder = o === 'desc' ? 'desc' : 'asc';
     DATA.settings.listOrder = ui.listOrder;
+    DATA.settings.listOrderV = 2;   /* 쓰는 사람이 고른 순서는 다음에 열어도 그대로 */
     saveData();
     var box = $('lOrder');
     if (box) Array.prototype.forEach.call(box.children, function (x) {
@@ -6973,7 +6978,7 @@ var ChuldoCore = (function () {
     $('lMonth').value = monthNow();
     $('pMonth').value = monthNow();
     $('pName').value = DATA.settings.name;
-    ui.listOrder = DATA.settings.listOrder === 'desc' ? 'desc' : 'asc';   /* 기본 과거순 */
+    ui.listOrder = DATA.settings.listOrder === 'asc' ? 'asc' : 'desc';   /* 목록 기본 최신순 — 최근 날짜가 맨 위 */
     Array.prototype.forEach.call($('lOrder').children, function (x) {
       x.classList.toggle('on', x.getAttribute('data-o') === ui.listOrder);
     });
