@@ -462,6 +462,25 @@ html.need-lock body>.app,html.need-lock body>.tabbar{visibility:hidden!important
 /* 인쇄에는 잠금 화면이 절대 들어가지 않는다 */
 @media print{#lockScreen{display:none!important}}
 
+/* ── 목록: 📅 날짜로 보기 ── */
+.daybar-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px;padding-top:11px;border-top:1px dashed var(--line)}
+.daybar-head .t{font-size:14px;font-weight:800;letter-spacing:-.01em;flex:1 1 auto;color:#33405a}
+.daybar-head input[type=date]{flex:0 0 auto;width:auto;max-width:44vw;min-height:42px;padding:6px 8px;border:1px solid var(--line2);border-radius:11px;background:#fff;font-weight:700;font-size:13.5px}
+.daybar{display:flex;gap:6px;overflow-x:auto;overflow-y:hidden;padding:8px 2px 5px;margin:0 -2px;scroll-snap-type:x proximity;-webkit-overflow-scrolling:touch;scrollbar-width:none}
+.daybar::-webkit-scrollbar{display:none}
+.daychip{flex:0 0 auto;scroll-snap-align:center;border:1px solid var(--line2);background:#fff;border-radius:999px;padding:0 13px;min-height:44px;font-size:14.5px;font-weight:800;color:#42506a;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;transition:background .12s,color .12s}
+.daychip:active{transform:scale(.97)}
+.daychip b{font-size:12px;font-weight:800;color:var(--acc);background:var(--acc-soft);border-radius:999px;padding:1px 7px;min-width:21px;text-align:center}
+.daychip.on{background:var(--acc);border-color:var(--acc);color:#fff;box-shadow:0 2px 6px rgba(31,94,255,.28)}
+.daychip.on b{background:rgba(255,255,255,.24);color:#fff}
+.daychip.allday{background:#f4f6fb;color:#33405a}
+.daychip.allday.on{background:var(--acc);color:#fff}
+.daychip.today:not(.on){border-color:var(--acc);color:var(--acc)}
+.daychip.today:not(.on) b{background:var(--acc);color:#fff}
+.daysum{margin:7px 2px 0;font-size:13px;font-weight:700;color:#42506a;line-height:1.5}
+.daysum b{color:var(--acc)}
+.daysum .sep{color:#c8d1de;margin:0 6px}
+.daysum .muted{color:var(--muted);font-weight:600}
 /* ── 인쇄 ── */
 @page{size:A4 portrait;margin:6mm}
 @media print{
@@ -612,6 +631,14 @@ html.need-lock body>.app,html.need-lock body>.tabbar{visibility:hidden!important
           <button type="button" data-o="desc">최신순</button>
         </div>
       </div>
+      <!-- 📅 날짜로 보기 — 그 달 기록이 있는 날짜를 눌러 그날 출동만 본다 -->
+      <div class="daybar-head">
+        <span class="t">📅 날짜로 보기</span>
+        <input type="date" id="lDayPick" aria-label="날짜로 바로 보기">
+        <button type="button" class="mini" id="lDayToday">오늘</button>
+      </div>
+      <div class="daybar" id="lDayBar" role="group" aria-label="날짜 선택"></div>
+      <p class="daysum" id="lDaySum"></p>
     </div>
     <div class="card" id="lStatsCard"></div>
     <details class="card no-print" id="priceBox">
@@ -4112,7 +4139,7 @@ var ChuldoCore = (function () {
   var editId = null;
   var parsedTime = { date: '', time: '' };   /* 붙여넣기·화면 글자에서 읽은 접수 시각(HH:MM) */
   var BLOCKED = { keys: [] };   /* 🚫 삭제(취소)해서 다시 담지 않을 건 — chuldo_deleted_keys_v1 */
-  var ui = { tab: 'input', listFilter: '', printIns: '현대', listOrder: 'asc' };
+  var ui = { tab: 'input', listFilter: '', printIns: '현대', listOrder: 'asc', listDay: '' };
 
   /* ── 날짜 도우미 ── */
   function pad(n) { return (n < 10 ? '0' : '') + n; }
@@ -5454,6 +5481,7 @@ var ChuldoCore = (function () {
     if (saved) recordChanged(saved);
     seqChanged.forEach(function (x) { if (x !== saved) recordChanged(x); });
     if (saved || seqChanged.length) saveData();
+    if (saved && ui.listDay && ui.listDay !== saved.date) ui.listDay = '';   /* 저장한 건이 목록에서 가려지지 않게 */
     clearForm(true);
     $('pasteBox').value = '';
     $('parseInfo').hidden = true;
@@ -5546,13 +5574,78 @@ var ChuldoCore = (function () {
     toast('기본 단가로 돌렸습니다');
   }
 
+  /* 📅 날짜로 보기 — 그 달 기록이 있는 날짜를 알약 칩으로 늘어놓는다.
+     칩을 누르면 그날 출동만, 같은 칩을 다시 누르거나 '전체'를 누르면 달 전체로 돌아간다. */
+  function renderDateBar(month, day, monthRecs, filter) {
+    var bar = $('lDayBar');
+    if (!bar) return;
+    var cnt = {}, hyu = {}, db = {}, off = {};
+    monthRecs.forEach(function (r) {
+      if (r.excluded) { off[r.date] = (off[r.date] || 0) + 1; return; }
+      cnt[r.date] = (cnt[r.date] || 0) + 1;
+      var box = r.ins === 'DB' ? db : hyu;
+      box[r.date] = (box[r.date] || 0) + 1;
+    });
+    var daySet = {};
+    Object.keys(cnt).forEach(function (d) { daySet[d] = 1; });
+    Object.keys(off).forEach(function (d) { daySet[d] = 1; });   /* 이관/취소만 있는 날도 칩을 둔다 */
+    var days = Object.keys(daySet).sort();
+    var today = todayStr();
+    var allN = 0;
+    days.forEach(function (d) { allN += cnt[d] || 0; });
+
+    var html = '<button type="button" class="daychip allday' + (day ? '' : ' on') + '" data-d=""' +
+      ' aria-pressed="' + (day ? 'false' : 'true') + '">전체<b>' + allN + '</b></button>';
+    days.forEach(function (d) {
+      var on = d === day;
+      html += '<button type="button" class="daychip' + (on ? ' on' : '') + (d === today ? ' today' : '') +
+        '" data-d="' + d + '" aria-pressed="' + (on ? 'true' : 'false') + '">' +
+        parseInt(d.slice(8, 10), 10) + '일<b>' + (cnt[d] || 0) + '</b></button>';
+    });
+    var sl = bar.scrollLeft;
+    bar.innerHTML = html;
+    bar.scrollLeft = sl;
+
+    var sum = $('lDaySum');
+    if (sum) {
+      if (day) {
+        var h = hyu[day] || 0, b = db[day] || 0, o = off[day] || 0;
+        sum.innerHTML = '<b>' + parseInt(day.slice(5, 7), 10) + '월 ' + parseInt(day.slice(8, 10), 10) + '일</b>' +
+          '<span class="sep">·</span>전체 <b>' + (h + b) + '건</b>' +
+          '<span class="sep">·</span>현대 <b>' + h + '</b>' +
+          '<span class="sep">·</span>DB <b>' + b + '</b>' +
+          (o ? '<span class="sep">·</span>이관/취소 ' + o + '건' : '') +
+          (filter ? '<span class="sep">·</span><span class="muted">' + esc(filter) + '만 보는 중</span>' : '');
+      } else {
+        sum.innerHTML = days.length
+          ? '날짜를 누르면 그날 출동만 봅니다 — 기록 있는 날 <b>' + Object.keys(cnt).length + '일</b>'
+          : '<span class="muted">이 달에는 기록이 없습니다.</span>';
+      }
+    }
+    var pick = $('lDayPick');
+    if (pick) pick.value = day || '';
+
+    /* 고른 날짜 칩이 화면 밖이면 그쪽으로만 살짝 옮긴다(앱 화면은 건드리지 않는다) */
+    var onEl = bar.querySelector('.daychip.on');
+    if (onEl) {
+      var br = bar.getBoundingClientRect(), cr = onEl.getBoundingClientRect();
+      if (br.width && (cr.left < br.left || cr.right > br.right)) bar.scrollLeft += (cr.left - br.left) - 12;
+    }
+  }
+
   /* ── 목록 ── */
   function renderList() {
     var month = $('lMonth').value || monthNow();
     var filter = ui.listFilter;
-    var st = C.monthStats(DATA.records, month, filter);
-    var recs = DATA.records.filter(function (r) {
-      return r.date.slice(0, 7) === month && (!filter || r.ins === filter);
+    /* 📅 고른 날짜가 이 달 안일 때만 그날 건으로 좁힌다 */
+    if (ui.listDay && ui.listDay.slice(0, 7) !== month) ui.listDay = '';
+    var day = ui.listDay || '';
+    var monthRecs = DATA.records.filter(function (r) { return r.date.slice(0, 7) === month; });
+    renderDateBar(month, day, monthRecs, filter);
+    var shown = day ? monthRecs.filter(function (r) { return r.date === day; }) : monthRecs;
+    var st = C.monthStats(shown, month, filter);
+    var recs = shown.filter(function (r) {
+      return !filter || r.ins === filter;
     }).sort(function (a, b) {
       /* 날짜는 최근 날이 위, 같은 날짜 안은 인쇄와 같은 순서(과거→나중) */
       if (a.date !== b.date) return a.date < b.date ? 1 : -1;
@@ -5563,11 +5656,12 @@ var ChuldoCore = (function () {
       var n = st.counts[a] || 0;
       return '<span class="badge' + (n ? '' : ' zero') + '">' + a + ' <b>' + n + '</b></span>';
     }).join('');
-    var settle = C.monthSettle(DATA.records, month, filter, DATA.settings.prices);
+    var settle = C.monthSettle(shown, month, filter, DATA.settings.prices);
 
     $('lStatsCard').innerHTML =
       '<div class="stats-big"><span class="n">' + st.total + '</span><span class="u">건 · ' +
-      parseInt(month.slice(5), 10) + '월' + (filter ? ' · ' + filter : '') + '</span></div>' +
+      parseInt(month.slice(5), 10) + '월' +
+      (day ? ' ' + parseInt(day.slice(8, 10), 10) + '일' : '') + (filter ? ' · ' + filter : '') + '</span></div>' +
       '<div class="badges">' + badges + '</div>' +
       (st.jung || st.jungTasu || st.jungLock || st.accident ? '<p class="note">중시동 ' + st.jung + '건' +
         ' · 중타수 ' + st.jungTasu + '건 · 중잠금 ' + st.jungLock + '건' +
@@ -5576,7 +5670,10 @@ var ChuldoCore = (function () {
       settleHTML(settle);
 
     if (!recs.length) {
-      $('lList').innerHTML = '<div class="empty-msg">이 달 기록이 없습니다.<br>‘입력’ 탭에서 문자를 붙여넣어 저장해 보세요.</div>';
+      $('lList').innerHTML = '<div class="empty-msg">' + (day
+        ? parseInt(day.slice(5, 7), 10) + '월 ' + parseInt(day.slice(8, 10), 10) + '일' +
+          (filter ? ' ' + esc(filter) : '') + ' 기록이 없습니다.<br>위에서 <b>전체</b>를 누르면 이 달 전체를 봅니다.'
+        : '이 달 기록이 없습니다.<br>‘입력’ 탭에서 문자를 붙여넣어 저장해 보세요.') + '</div>';
     } else {
       var byDate = {};
       recs.forEach(function (r) { (byDate[r.date] = byDate[r.date] || []).push(r); });
@@ -6702,7 +6799,31 @@ var ChuldoCore = (function () {
     });
 
     /* 목록 */
-    $('lMonth').addEventListener('change', renderList);
+    $('lMonth').addEventListener('change', function () {
+      ui.listDay = '';   /* 달을 바꾸면 날짜 선택은 풀고 그 달 전체로 */
+      renderList();
+    });
+    /* 📅 날짜 칩 — 누르면 그날만, 같은 칩을 다시 누르면 달 전체 */
+    $('lDayBar').addEventListener('click', function (e) {
+      var b = e.target.closest('button[data-d]'); if (!b) return;
+      var d = b.getAttribute('data-d') || '';
+      ui.listDay = (d && ui.listDay === d) ? '' : d;
+      renderList();
+    });
+    /* 날짜로 바로 보기 — 그 달로 달을 옮기고 그날만 */
+    $('lDayPick').addEventListener('change', function () {
+      var v = $('lDayPick').value;
+      if (!v) { ui.listDay = ''; renderList(); return; }
+      $('lMonth').value = v.slice(0, 7);
+      ui.listDay = v;
+      renderList();
+    });
+    $('lDayToday').addEventListener('click', function () {
+      var t = todayStr();
+      $('lMonth').value = t.slice(0, 7);
+      ui.listDay = t;
+      renderList();
+    });
     /* 🧹 기록 일괄 삭제 */
     ['purgeFrom', 'purgeTo'].forEach(function (id) {
       $(id).addEventListener('change', renderPurge);
