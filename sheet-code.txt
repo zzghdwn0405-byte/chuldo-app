@@ -1,0 +1,1358 @@
+/**
+ * 출동일지 ⇄ 구글 시트 자동 백업  (Google Apps Script)
+ * 내 구글 드라이브 시트에만 쓰는 코드입니다.
+ *
+ * [설치 4단계]
+ * 1) 주소창에 sheets.new 를 치고 새 스프레드시트를 만듭니다.
+ * 2) 그 시트에서 확장 프로그램 → Apps Script 를 열고, 이 코드를 전부 붙여넣고 저장(💾)합니다.
+ * 3) 배포 → 새 배포 → 유형 '웹 앱' / 실행 계정 '나' / 액세스 권한 '모든 사용자' → 배포 → 웹 앱 URL 복사.
+ * 4) 복사한 주소(.../exec)를 폰 일지 앱의 ☁️ 구글 시트 설정에 붙여넣고 [연결 테스트]를 누릅니다.
+ *
+ * 배포할 때 ‘이 앱은 확인되지 않았습니다’ 가 나오면 → 고급 → (안전하지 않은 페이지로) 이동 → 허용.
+ * 코드를 고친 뒤에는 배포 → 배포 관리 → 수정 → 버전 ‘새 버전’ → 배포를 다시 눌러야 반영됩니다.
+ *
+ * 날짜(YYYY-MM-DD)를 기준으로 '2026-11', '2026-12' 처럼 달마다 탭을 나눠 저장합니다.
+ * 달 탭과 머리글 줄은 처음 그 달 기록이 들어올 때 자동으로 만들어집니다.
+ * 날짜가 없거나 형식을 알 수 없는 줄만 '출동일지' 탭에 모입니다.
+ */
+
+/* 날짜가 없는 줄이 모이는 탭 (보통은 비어 있습니다) */
+var SHEET_NAME = '출동일지';
+
+/* 달별 탭 이름 규칙: 2026-11, 2026-12 … */
+var MONTH_TAB = /^\d{4}-\d{2}$/;
+
+var HEADERS = [
+  'id', '보험사', '날짜', '차번', '차종', '조치사항', '중시동', '사고견인(사)',
+  '상', '기타(입고지)', '이관/취소', '수정시각', '원본JSON'
+];
+
+/* 비밀 키 (선택)
+   아래 따옴표 안에 아무 글자나 넣어 두면, 폰 앱의 '비밀 키' 칸에 똑같이 적은 경우에만
+   읽기·저장·삭제를 받습니다. 비워 두면 주소(.../exec)를 아는 사람은 누구나 읽고 쓸 수 있습니다. */
+var TOKEN = '';
+
+/* ─────────── 웹 앱 입구 ─────────── */
+
+function doGet(e) {
+  var p = (e && e.parameter) || {};
+  try {
+    checkToken_(p.token);
+    var list = rowsToObjects_(readAllRows_());
+    var body = { ok: true, action: 'read', count: list.length, rows: list, tabs: dataSheetNames_() };
+    if (p.callback) return callback_(p.callback, body);
+    return out_(body);
+  } catch (err) {
+    var bad = { ok: false, error: String((err && err.message) || err) };
+    if (p.callback) return callback_(p.callback, bad);
+    return out_(bad);
+  }
+}
+
+/* 앱이 CORS 응답을 읽지 못하는 브라우저(file:// · content://)를 위해
+   ?callback=이름 으로 부르면 자바스크립트 한 줄로 돌려준다 (JSONP) */
+function callback_(name, obj) {
+  var safe = String(name).replace(/[^A-Za-z0-9_$.]/g, '');
+  if (!safe) return out_(obj);
+  return ContentService.createTextOutput(safe + '(' + JSON.stringify(obj) + ');')
+    .setMimeType(ContentService.MimeType.JAVASCRIPT);
+}
+
+function doPost(e) {
+  var lock = LockService.getScriptLock();
+  try {
+    var body = parseBody_(e);
+    checkToken_(body.token);
+    lock.waitLock(20000);
+
+    var action = String(body.action || 'upsert').toLowerCase();
+    var res;
+    if (action === 'fixmodels') {
+      /* 기존 시트의 5자 이상 긴 차명을 4자 이하로 정리 (dryRun: true 면 확인만) */
+      return out_(fixModels_(body.dryRun === true || body.dryRun === 'true'));
+    }
+    if (action === 'upsert' || action === 'upsertmany') {
+      res = applyChanges_({
+        rows: body.row ? [body.row] : (body.rows || []),
+        deletes: body.deletes || []
+      });
+    } else if (action === 'screen') {
+      res = applyScreenText_(body.raw);
+    } else if (action === 'delete' || action === 'deletemany') {
+      res = applyChanges_({ deletes: body.ids ? body.ids : (body.deletes || [body.id]) });
+    } else if (action === 'syncall' || action === 'replaceall') {
+      res = replaceAll_(body.rows || []);
+    } else if (action === 'migrate') {
+      res = migrateLegacy_();
+    } else if (action === 'ping' || action === 'read') {
+      res = { count: readAllRows_().length, tabs: dataSheetNames_() };
+    } else {
+      throw new Error('알 수 없는 action: ' + action);
+    }
+    return out_({
+      ok: true, action: action, sheet: SHEET_NAME, tabs: res.tabs || dataSheetNames_(),
+      count: res.count, added: res.added || 0, updated: res.updated || 0,
+      deleted: res.deleted || 0, moved: res.moved || 0,
+      saved: res.saved || null,
+      at: new Date().toISOString()
+    });
+  } catch (err) {
+    return out_({ ok: false, error: String((err && err.message) || err) });
+  } finally {
+    try { lock.releaseLock(); } catch (ignore) {}
+  }
+}
+
+/* ─────────── 요청 읽기 ─────────── */
+
+function parseBody_(e) {
+  var raw = '';
+  try { raw = (e && e.postData && e.postData.contents) || ''; } catch (ignore) {}
+  var p0 = (e && e.parameter) || {};
+  var qtoken = (p0 && p0.token) || '';
+  if (raw) {
+    var txt = String(raw);
+    var obj = null;
+    try { obj = JSON.parse(txt); } catch (err) { obj = null; }
+    if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+      if (!obj.token) obj.token = qtoken;
+      return obj;
+    }
+    /* JSON 글자 하나로 온 경우(양끝 따옴표)도 그 안의 글자를 쓴다 */
+    if (typeof obj === 'string' && obj.replace(/\s+/g, '')) {
+      return { action: 'screen', raw: obj, token: qtoken };
+    }
+    /* JSON 이 아니면 보험사 앱 화면 글자 —
+       매크로드로이드가 '화면 텍스트 전체 읽기' 결과를 HTTP POST (text/plain) 로 보낼 때 온다 */
+    return { action: 'screen', raw: txt, token: qtoken };
+  }
+  /* 본문이 없으면 주소의 ?action=...&row=... 형태도 받아 줍니다 */
+  var p = (e && e.parameter) || {};
+  if (p.row) {
+    try { return { action: p.action || 'upsert', row: JSON.parse(p.row), token: p.token }; } catch (err) {}
+  }
+  return { action: p.action || 'ping', token: p.token };
+}
+
+/* ─────────── 보험사 앱 화면 글자 → 시트 한 줄 ───────────
+   매크로드로이드 '화면 텍스트 전체 읽기' 결과를 HTTP POST (text/plain) 로 이 웹 앱에
+   그대로 보내면, 현대해상·DB손해보험 앱 화면에서 접수일시·차량번호·차명·조치·위치를
+   골라 내 그 달 탭에 한 줄로 넣는다. 같은 화면을 여러 번 보내도 줄이 늘지 않는다. */
+
+var GS_ACTIONS = ['구', '견', '방', '타/교', '타/공', '타/수', '잠', '급', '응', '스캔', '현출', '제휴'];
+
+/* 요청내용 → 조치사항. 긴 말이 먼저 걸리도록 길이순으로 정렬해 쓴다(앱과 같은 표). */
+var GS_KEYWORDS = [
+  ['타이어교체', '타/교'], ['타이어 교체', '타/교'], ['타이어교환', '타/교'], ['타이어 교환', '타/교'],
+  ['타이어공기압', '타/공'], ['타이어 공기압', '타/공'], ['공기압', '타/공'],
+  ['타이어수리', '타/수'], ['타이어 수리', '타/수'], ['타이어펑크', '타/수'], ['타이어 펑크', '타/수'],
+  ['펑크', '타/수'], ['지렁이', '타/수'], ['스페어타이어', '타/교'], ['스페어', '타/교'],
+  ['배터리충전', '방'], ['밧데리충전', '방'], ['배터리', '방'], ['밧데리', '방'], ['방전', '방'], ['점프', '방'],
+  ['긴급견인', '견'], ['견인', '견'],
+  ['구난', '구'], ['구조', '구'],
+  ['잠금해제', '잠'], ['잠금', '잠'], ['개문', '잠'],
+  ['비상급유', '급'], ['급유', '급'], ['기름', '급'],
+  ['응급조치', '응'], ['응급', '응'],
+  ['스캔', '스캔'], ['점검', '스캔'],
+  ['현장출동', '현출'], ['현출', '현출'],
+  ['제휴', '제휴'],
+  ['타이어', '타/교']
+].sort(function (a, b) { return b[0].length - a[0].length; });
+
+/* 차종에서 빼는 연료·트림 낱말 (앱과 같은 표) */
+var GS_TRIM = ['TGDI', 'GDI', 'CRDI', 'TDI', 'MPI', 'CVVT', 'LPi', 'LPI', 'LPE', 'LPG', 'HEV', 'PHEV', 'EV',
+  '디젤', '가솔린', '휘발유', '전기', '하이브리드', '터보', '터보차저', '오토', '자동', '수동', 'AWD', '2WD', '4WD', 'T',
+  'XDRIVE', '4MATIC', 'TFSI', 'QUATTRO', 'LIMITED', 'NOBLESSE', 'SIGNATURE', 'PRESTIGE', 'PREMIUM',
+  'INSPIRATION', 'EXCLUSIVE', 'CALIGRAPHY', '일렉트릭', '플러그인', '세단', '트럭', '냉동', '냉동탑', '탑차', '윙바디', '쿠페'];
+
+/* 긴 차명 축약 (앱과 같은 표) */
+var GS_MODEL_SHORT = [
+  ['트레일블레이저', '트레일'],
+  ['렉스턴스포츠칸', '렉스턴'], ['렉스턴스포츠', '렉스턴'],
+  ['코란도투리스모', '코란도'], ['코란도스포츠', '코란도'],
+  ['카니발하이리무진', '카니발'], ['그랜드카니발', '카니발'], ['GRANDCARNIVAL', 'CARNIVAL'],
+  ['스타렉스리무진', '스타렉스'], ['그랜드스타렉스', '스타렉스'], ['GRANDSTAREX', 'STAREX'],
+  ['싼타페더프라임', '싼타페'], ['스포티지더볼드', '스포티지'], ['모하비더마스터', '모하비'],
+  ['티볼리에어', '티볼리'], ['맥스크루즈', '맥스'],
+  ['베라크루즈', '베라'], ['팰리세이드', '팰리'], ['펠리세이드', '팰리'], ['펠리', '팰리'],
+  ['포터2', '포터'], ['봉고3', '봉고'],
+  ['코란도C', '코란도'], ['코란도스포츠', '코란도'], ['코란도투리스모', '코란도'],
+  ['G4렉스턴', '렉스턴'], ['렉스턴스포츠', '렉스턴'], ['렉스턴스포츠칸', '렉스턴'],
+  ['아이오닉5', '아이오닉'], ['아이오닉6', '아이오닉'], ['아이오닉일렉트릭', '아이오닉'],
+  ['코나일렉트릭', '코나'], ['넥스트스파크', '스파크'], ['더뉴스파크', '스파크'],
+  ['트랙스크로스오버', '트랙스'], ['스포티지하이브리드', '스포티지'], ['싼타페하이브리드', '싼타페'],
+  ['모델3', '모델3'], ['모델Y', '모델Y'], ['모델S', '모델S'], ['모델X', '모델X'],
+  ['한국쓰리축', '쓰리축']
+];
+
+var GS_MODEL_TAIL = ['하이리무진', '투리스모', '스포츠칸', '더마스터', '더볼드', '더프라임',
+  '프리미어', '롱레인지', '초장축', '뉴라이즈', '리무진', '스포츠', '장축', '단축', '에어', '크루즈', '카고', '세대', '인승',
+  '리미티드', '노블레스', '시그니처', '프레스티지', '인스퍼레이션', '익스클루시브', '캘리그래피', '에디션',
+  '일렉트릭', '플러그인', '쿠페', '세단', '트럭', '냉동', '윙바디', '마스터'];
+var GS_MODEL_TAIL_LATIN = ['PREMIER', 'SPORTS', 'SPORT', 'LONG', 'PLUS', 'NEO', 'XDRIVE', '4MATIC', 'TFSI', 'QUATTRO',
+  'LIMITED', 'NOBLESSE', 'SIGNATURE', 'PRESTIGE', 'EDITION', 'LINE'];
+
+/* 차명 앞에 붙는 브랜드·시리즈 수식어 (앱과 같은 표)
+   더 뉴 QM6 · 디 올 뉴 그랜저 · The New QM6 · ALLNEW SORENTO · 르노코리아 더뉴QM6 2.0 → QM6 · 그랜저
+   대소문자·띄어쓰기와 상관없이 걷어 낸다. */
+var GS_MODEL_BRAND_KO = ['르노코리아', '케이지모빌리티', '르노삼성', '한국지엠', 'KG모빌리티', '현대자동차', '기아자동차', '제네시스', '쉐보레', '르노', '현대', '기아', '쌍용'];
+var GS_MODEL_BRAND_EN = ['RENAULTKOREA', 'KGMOBILITY', 'HYUNDAI', 'GENESIS', 'CHEVROLET', 'RENAULT', 'SSANGYONG', 'KIA', 'KGM'];
+var GS_MODEL_SERIES_KO = ['디올뉴', '더올뉴', '디뉴', '더넥스트', '올뉴', '더뉴', '신그랜드', '그랜드', '신형', '넥스트', '뉴', '더'];
+var GS_MODEL_SERIES_EN = ['THEALLNEW', 'ALLNEW', 'THENEW', 'NEW'];
+
+/* 수입차 브랜드 — 긴 차명은 브랜드 이름만 (앱과 같은 표) */
+var GS_MODEL_IMPORT_BRAND = [
+  ['메르세데스벤츠', '벤츠'], ['메르세데스-벤츠', '벤츠'], ['메르세데스', '벤츠'],
+  ['MERCEDESBENZ', '벤츠'], ['MERCEDES-BENZ', '벤츠'], ['MERCEDES', '벤츠'], ['BENZ', '벤츠'],
+  ['랜드로버', '랜드로버'], ['LANDROVER', '랜드로버'], ['LAND-ROVER', '랜드로버'],
+  ['레인지로버', '레인지'], ['RANGEROVER', '레인지'], ['RANGE-ROVER', '레인지'],
+  ['람보르기니', '람보'], ['LAMBORGHINI', '람보'],
+  ['마세라티', '마세라티'], ['MASERATI', '마세라티'],
+  ['폭스바겐', '폭스바겐'], ['폴크스바겐', '폭스바겐'], ['VOLKSWAGEN', '폭스바겐'], ['VW', '폭스바겐'],
+  ['크라이슬러', '크라이'], ['CHRYSLER', '크라이'],
+  ['캐딜락', '캐딜락'], ['CADILLAC', '캐딜락'],
+  ['재규어', '재규어'], ['JAGUAR', '재규어'],
+  ['포르쉐', '포르쉐'], ['PORSCHE', '포르쉐'],
+  ['페라리', '페라리'], ['FERRARI', '페라리'],
+  ['테슬라', '테슬라'], ['TESLA', '테슬라'],
+  ['렉서스', '렉서스'], ['LEXUS', '렉서스'],
+  ['토요타', '토요타'], ['도요타', '토요타'], ['TOYOTA', '토요타'],
+  ['아우디', '아우디'], ['AUDI', '아우디'],
+  ['폴스타', '폴스타'], ['POLESTAR', '폴스타'],
+  ['인피니티', '인피니티'], ['INFINITI', '인피니티'],
+  ['시트로엥', '시트로'], ['CITROEN', '시트로'],
+  ['애스턴마틴', '애스턴'], ['ASTONMARTIN', '애스턴'],
+  ['롤스로이스', '롤스'], ['ROLLSROYCE', '롤스'],
+  ['알파로메오', '알파'], ['ALFAROMEO', '알파'],
+  ['비야디', 'BYD'], ['BYD', 'BYD'],
+  ['지프', '지프'], ['JEEP', '지프'],
+  ['볼보', '볼보'], ['VOLVO', '볼보'],
+  ['링컨', '링컨'], ['LINCOLN', '링컨'],
+  ['혼다', '혼다'], ['HONDA', '혼다'],
+  ['닛산', '닛산'], ['NISSAN', '닛산'],
+  ['포드', '포드'], ['FORD', '포드'],
+  ['푸조', '푸조'], ['PEUGEOT', '푸조'],
+  ['미니', '미니'], ['MINI', '미니'],
+  ['벤틀리', '벤틀리'], ['BENTLEY', '벤틀리'],
+  ['맥라렌', '맥라렌'], ['MCLAREN', '맥라렌'],
+  ['로터스', '로터스'], ['LOTUS', '로터스'],
+  ['닷지', '닷지'], ['DODGE', '닷지'],
+  ['피아트', '피아트'], ['FIAT', '피아트'],
+  ['허머', '허머'], ['HUMMER', '허머'],
+  ['비엠더블유', 'BMW'], ['BMW', 'BMW']
+].sort(function (a, b) { return b[0].length - a[0].length; });
+
+/* 영문 차명 → 한글 차명 (앱과 같은 표) */
+var GS_MODEL_LATIN_KO = [
+  ['TRAILBLAZER', '트레일'], ['SPORTAGE', '스포티지'], ['SORENTO', '쏘렌토'],
+  ['CARNIVAL', '카니발'], ['STAREX', '스타렉스'], ['SANTAFE', '싼타페'], ['SANTA-FE', '싼타페'],
+  ['GRANDEUR', '그랜저'], ['AVANTE', '아반떼'], ['ELANTRA', '아반떼'], ['SONATA', '쏘나타'],
+  ['PALISADE', '팰리'], ['SELTOS', '셀토스'], ['REXTON', '렉스턴'], ['KORANDO', '코란도'],
+  ['TIVOLI', '티볼리'], ['MORNING', '모닝'], ['PORTER', '포터'], ['BONGO', '봉고'],
+  ['STINGER', '스팅어'], ['MOHAVE', '모하비'], ['TUCSON', '투싼'], ['KONA', '코나'],
+  ['CASPER', '캐스퍼'], ['TORRES', '토레스'], ['ACTYON', '액티언'], ['IONIQ', '아이오닉'],
+  ['NEXO', '넥쏘'], ['VENUE', '베뉴'], ['ACCENT', '엑센트'], ['TRAX', '트랙스'],
+  ['MALIBU', '말리부'], ['IMPALA', '임팔라'], ['SPARK', '스파크'], ['DAMAS', '다마스'],
+  ['LABO', '라보'], ['MAXCRUZ', '맥스'], ['COLEOS', '콜레오스'], ['QM6', 'QM6']
+];
+
+/* 어떤 차명이든 4글자를 넘지 않게 */
+function gsCapModel_(v) {
+  var t = String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
+  return t.length > 4 ? t.slice(0, 4) : t;
+}
+
+/* 차명이 수입차 브랜드로 시작하면 그 브랜드만 */
+function gsImportBrand_(flat) {
+  var up = String(flat == null ? '' : flat).toUpperCase();
+  if (!up) return '';
+  for (var i = 0; i < GS_MODEL_IMPORT_BRAND.length; i++) {
+    if (up.indexOf(String(GS_MODEL_IMPORT_BRAND[i][0]).toUpperCase()) === 0) return GS_MODEL_IMPORT_BRAND[i][1];
+  }
+  return '';
+}
+
+function gsLatinLookup_(out) {
+  var up = String(out == null ? '' : out).toUpperCase();
+  for (var i = 0; i < GS_MODEL_LATIN_KO.length; i++) {
+    if (GS_MODEL_LATIN_KO[i][0] === up) return GS_MODEL_LATIN_KO[i][1];
+  }
+  return '';
+}
+
+/* 5자 이상 긴 차명인지 (앱 isLongModel 과 같다) */
+function gsIsLongModel_(model) {
+  return String(model == null ? '' : model).replace(/\s+/g, ' ').trim().length > 4;
+}
+
+function gsPad2_(n) { return (n < 10 ? '0' : '') + n; }
+
+function gsToday_() {
+  return Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+}
+
+/* '[txt_autoNo]: 67가8241' → '67가8241' (같은 항목이 여러 번이면 마지막 비어 있지 않은 값) */
+function gsTag_(text, tag) {
+  var re = new RegExp('^[ \\t]*\\[' + tag + '\\][ \\t]*:[ \\t]*(.*)$', 'gm');
+  var s = String(text == null ? '' : text);
+  var m, out = '';
+  while ((m = re.exec(s))) {
+    var v = String(m[1] || '').trim();
+    if (v) out = v;
+  }
+  return out;
+}
+
+/* 화면 글자 → 줄 목록. 항목 ID([index:56] 등)를 떼고 값만 남긴다.
+   매크로가 붙이는 날짜 도장 줄([2026-12-1 14:7])은 값이 아니므로 뺀다. */
+function gsScreenLines_(text) {
+  var src = String(text == null ? '' : text).split('\n');
+  var out = [];
+  for (var i = 0; i < src.length; i++) {
+    var ln = src[i];
+    if (/^[ \t]*\[[ \t]*\d{4}[ \t]*-[ \t]*\d{1,2}[ \t]*-[ \t]*\d{1,2}[ T]+\d{1,2}[ \t]*:[ \t]*\d{1,2}[ \t]*\][ \t]*$/.test(ln)) continue;
+    var m = /^[ \t]*\[[^\]]*\][ \t]*:[ \t]?(.*)$/.exec(ln);
+    out.push((m ? m[1] : ln).replace(/\s+$/, ''));
+  }
+  return out;
+}
+
+/* '2026-12-01 14:07:27' · '2026.12.01 18:59' → { date:'2026-12-01', time:'14:07' } */
+function gsDt_(v) {
+  var m = /(\d{4})\s*[-.\/]\s*(\d{1,2})\s*[-.\/]\s*(\d{1,2})(?:[Tt\s]+(\d{1,2})\s*:\s*(\d{1,2}))?/.exec(String(v == null ? '' : v));
+  if (!m) return null;
+  var mo = parseInt(m[2], 10), d = parseInt(m[3], 10);
+  if (!(mo >= 1 && mo <= 12 && d >= 1 && d <= 31)) return null;
+  return {
+    date: m[1] + '-' + gsPad2_(mo) + '-' + gsPad2_(d),
+    time: m[4] != null ? gsPad2_(parseInt(m[4], 10)) + ':' + gsPad2_(parseInt(m[5], 10)) : ''
+  };
+}
+
+/* 연도가 없는 '12-01' — 올해로 채우되 아직 오지 않은 날(연말에 본 1월 화면)이면 지난해 */
+function gsYearFor_(mo, d) {
+  var now = new Date();
+  var made = new Date(now.getFullYear(), mo - 1, d);
+  var today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  return made.getTime() - today.getTime() > 24 * 3600 * 1000 ? now.getFullYear() - 1 : now.getFullYear();
+}
+
+function gsCarNo_(s) {
+  var d = String(s == null ? '' : s).replace(/[^0-9]/g, '');
+  return d.length >= 4 ? d.slice(-4) : d;
+}
+
+/* ── 차종 정리: 배기량·연료·트림 꼬리표를 떼고 긴 이름만 짧게 (앱 normalizeModel 과 같다) ── */
+function gsModel_(raw) {
+  var s = String(raw == null ? '' : raw).trim();
+  if (!s) return '';
+  var orig = s;
+  var i, k;
+  s = s.replace(/[（(][^)）]*[)）]/g, ' ');
+  s = s.replace(/\d+(?:\.\d+)?\s*톤/g, ' ');
+  s = s.replace(/\d+\s*\.\s*\d+/g, ' ');
+  var toks = s.split(/\s+/);
+  var words = [];
+  for (i = 0; i < toks.length; i++) {
+    var tok = toks[i];
+    if (!tok) continue;
+    var changed = true;
+    while (changed) {
+      changed = false;
+      for (k = 0; k < GS_TRIM.length; k++) {
+        var w = GS_TRIM[k];
+        var head = tok.slice(0, tok.length - w.length);
+        var okT = w !== 'T' || /[가-힣]/.test(head);
+        if (okT && tok.length > w.length + 1 && tok.slice(-w.length).toUpperCase() === w.toUpperCase()) {
+          tok = tok.slice(0, tok.length - w.length);
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (!tok) continue;
+    words.push(tok);
+  }
+  var kept = [];
+  for (i = 0; i < words.length; i++) {
+    var up = words[i].toUpperCase(), drop = false;
+    for (k = 0; k < GS_TRIM.length; k++) if (GS_TRIM[k].toUpperCase() === up) drop = true;
+    if (!drop) kept.push(words[i]);
+  }
+  var res = kept.join(' ').replace(/\s+/g, ' ').trim();
+  res = res.replace(/[ⅠⅡⅢⅣⅤⅥ]+$/, '').trim();
+  return gsShortModel_(res || orig.trim());
+}
+
+function gsShortLookup_(flat) {
+  var up = String(flat == null ? '' : flat).toUpperCase();
+  for (var i = 0; i < GS_MODEL_SHORT.length; i++) {
+    if (GS_MODEL_SHORT[i][0].toUpperCase() === up) return GS_MODEL_SHORT[i][1];
+  }
+  return '';
+}
+
+/* 앞에 붙은 브랜드·시리즈 수식어를 끝까지 걷어 낸다 (디 올 뉴 그랜저 → 그랜저) */
+function gsStripModelPrefix_(flat) {
+  var out = String(flat == null ? '' : flat);
+  var i, guard = 0;
+  while (guard++ < 12 && out) {
+    var before = out;
+    for (i = 0; i < GS_MODEL_BRAND_KO.length; i++) {
+      var b = GS_MODEL_BRAND_KO[i];
+      if (out.indexOf(b) === 0 && out.length > b.length + 1) { out = out.slice(b.length); break; }
+    }
+    if (out !== before) continue;
+    for (i = 0; i < GS_MODEL_BRAND_EN.length; i++) {
+      var e = GS_MODEL_BRAND_EN[i];
+      if (out.length > e.length + 1 && out.slice(0, e.length).toUpperCase() === e) { out = out.slice(e.length); break; }
+    }
+    if (out !== before) continue;
+    for (i = 0; i < GS_MODEL_SERIES_KO.length; i++) {
+      var k = GS_MODEL_SERIES_KO[i];
+      if (out.indexOf(k) === 0 && out.length > k.length + 1) { out = out.slice(k.length); break; }
+    }
+    if (out !== before) continue;
+    for (i = 0; i < GS_MODEL_SERIES_EN.length; i++) {
+      var n = GS_MODEL_SERIES_EN[i];
+      if (out.length > n.length + 1 && out.slice(0, n.length).toUpperCase() === n) { out = out.slice(n.length); break; }
+    }
+    if (out === before) break;
+  }
+  return out;
+}
+
+function gsShortModel_(raw) {
+  var s = String(raw == null ? '' : raw).replace(/\s+/g, ' ').trim();
+  if (!s) return '';
+  var flat = s.replace(/\s+/g, '');
+  var i;
+  flat = flat.replace(/^[eE]-/, '');   /* e-마이티 → 마이티 */
+  var mapped = gsShortLookup_(flat);
+  if (mapped) return gsCapModel_(mapped);
+  /* 수입차 브랜드 (지프 체로키 → 지프 · BMW X5 XDRIVE → BMW) */
+  var brand = gsImportBrand_(flat);
+  if (brand) return brand;
+  var out = gsStripModelPrefix_(flat);
+  if (!out) return gsCapModel_(flat);
+  mapped = gsShortLookup_(out);
+  if (mapped) return gsCapModel_(mapped);
+  brand = gsImportBrand_(out);
+  if (brand) return brand;
+  var changed = true;
+  while (changed) {
+    changed = false;
+    for (i = 0; i < GS_MODEL_TAIL.length; i++) {
+      var w = GS_MODEL_TAIL[i];
+      if (out.length > w.length + 1 && out.slice(-w.length) === w) { out = out.slice(0, out.length - w.length); changed = true; break; }
+    }
+    if (changed) continue;
+    for (i = 0; i < GS_MODEL_TAIL_LATIN.length; i++) {
+      var lw = GS_MODEL_TAIL_LATIN[i];
+      if (out.length > lw.length + 1 && out.slice(-lw.length).toUpperCase() === lw) { out = out.slice(0, out.length - lw.length); changed = true; break; }
+    }
+    if (changed) continue;
+    var rm = out.match(/^(.+?)[ⅠⅡⅢⅣⅤⅥ]+$/);
+    if (rm && rm[1].length >= 2) { out = rm[1]; changed = true; }
+  }
+  out = out.replace(/^([가-힣]{2,})\d+(?:세대|인승)$/, '$1');
+  out = out.replace(/^([가-힣]{2,})[A-Za-z]{1,3}\d{0,3}$/, '$1');
+  out = out.replace(/^([가-힣]{2,})\d+$/, '$1');
+  out = out.replace(/^[A-Za-z]{1,4}\d{0,3}(?=[가-힣]{2,})/, '');   /* YF쏘나타 → 쏘나타 */
+  out = out.replace(/^([A-Z]+\d+)[A-Z]{1,3}$/, '$1');                /* QM3SE → QM3 */
+  /* 영문 차명은 한글 차명으로 (SORENTO → 쏘렌토) — 4글자를 넘지 않게 */
+  if (/[A-Za-z]/.test(out) && !/[가-힣]/.test(out)) {
+    var ko = gsLatinLookup_(out);
+    if (ko) return ko;
+    out = out.toUpperCase();
+  }
+  return gsCapModel_(out.length >= 2 ? out : flat);
+}
+
+/* 요청내용 → 조치 한 개 (앱과 같은 단일 선택 규칙) */
+function gsOneAct_(list) {
+  var found = [];
+  var i;
+  for (i = 0; i < list.length; i++) if (GS_ACTIONS.indexOf(list[i]) >= 0) found.push(list[i]);
+  if (!found.length) return [];
+  found.sort(function (a, b) { return GS_ACTIONS.indexOf(a) - GS_ACTIONS.indexOf(b); });
+  return [found[0]];
+}
+
+function gsActs_(text) {
+  var s = String(text == null ? '' : text);
+  if (!s.replace(/\s+/g, '')) return [];
+  var found = [];
+  for (var i = 0; i < GS_KEYWORDS.length; i++) {
+    var kw = GS_KEYWORDS[i][0], act = GS_KEYWORDS[i][1], hit = false;
+    while (s.indexOf(kw) >= 0) { hit = true; s = s.split(kw).join(' '); }
+    if (hit && found.indexOf(act) < 0) found.push(act);
+  }
+  return gsOneAct_(found);
+}
+
+function gsIsHyundai_(text) {
+  return /\[txt_mvoRcpNo\]|\[txt_autoNo\]|고장출동업무처리/.test(String(text == null ? '' : text));
+}
+
+function gsIsDbScreen_(text) {
+  return /긴급출동\s*상세정보|프로미카오토케어|출동요원정보/.test(String(text == null ? '' : text));
+}
+
+/* 현대해상 앱 화면 한 장 */
+function gsParseHyundai_(text) {
+  var s = String(text == null ? '' : text);
+  var carRaw = gsTag_(s, 'txt_autoNo');
+  var modelRaw = gsTag_(s, 'txt_autoTypNm');
+  var yr = gsTag_(s, 'txt_autoYrtyCd');
+  if (yr) modelRaw = String(modelRaw).split(yr).join(' ').trim();
+  var reqRaw = gsTag_(s, 'txt_mvoCause');
+  /* 고객 위치(txt_mvoAddr)는 기타(입고지)에 넣지 않는다 — 그 칸은 손으로만 적는다 */
+
+  var dt = gsDt_(gsTag_(s, 'btn_reqDate'));
+  if (!dt) {
+    var m = /^\s*(\d{1,2})\s*[-.\/]\s*(\d{1,2})\s+(\d{1,2})\s*:\s*(\d{1,2})/.exec(gsTag_(s, 'txt_mvoRcpDate'));
+    if (m) {
+      var mo = parseInt(m[1], 10), d = parseInt(m[2], 10);
+      if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
+        dt = {
+          date: String(gsYearFor_(mo, d)) + '-' + gsPad2_(mo) + '-' + gsPad2_(d),
+          time: gsPad2_(parseInt(m[3], 10)) + ':' + gsPad2_(parseInt(m[4], 10))
+        };
+      }
+    }
+  }
+  if (!dt) {
+    /* 시각 없이 '12-01' 만 있는 경우 */
+    var m2 = /^\s*(\d{1,2})\s*[-.\/]\s*(\d{1,2})\s*$/.exec(gsTag_(s, 'txt_mvoRcpDate'));
+    if (m2) {
+      var mo2 = parseInt(m2[1], 10), d2 = parseInt(m2[2], 10);
+      if (mo2 >= 1 && mo2 <= 12 && d2 >= 1 && d2 <= 31) {
+        dt = { date: String(gsYearFor_(mo2, d2)) + '-' + gsPad2_(mo2) + '-' + gsPad2_(d2), time: '' };
+      }
+    }
+  }
+
+  var carNo = gsCarNo_(String(carRaw).split('[')[0].split(/[\s,]/)[0]);
+  if (!carNo) {
+    var plate = /(\d{2,3})\s*[가-힣]\s*(\d{4})/.exec(s);
+    if (plate) carNo = plate[2];
+  }
+  if (!carNo) return null;
+  return {
+    ins: '현대', carNo: carNo, model: gsModel_(modelRaw), reqRaw: reqRaw, note: '',
+    date: dt ? dt.date : '', time: dt ? dt.time : ''
+  };
+}
+
+/* 화면에서 라벨 바로 뒤의 값을 찾을 때, 값이 아니라 다음 항목 이름이면 넘긴다 */
+var GS_DB_LABELS = ['차량정보', '요청내용', '전달사항', '고객위치', 'GPS', '예상거리', '예상시간',
+  '통행료(예상)', '자세한 위치보기', '접수정보', '보험종목', '특약내용', '부가정보', '접수채널',
+  '출동요원정보', '출동요원', '전화번호', '만족도', '결과보기', '문자', '전화', '고객명',
+  '접수', '배당확인', '출발보고', '현장도착', '출동완료'];
+
+/* DB손해보험 앱 화면 한 장 */
+function gsParseDb_(text) {
+  var lines = gsScreenLines_(text);
+  var i, j;
+  var from = 0;
+  for (i = 0; i < lines.length; i++) {
+    if (/긴급출동\s*상세정보/.test(lines[i])) { from = i; break; }
+  }
+
+  /* 접수일시 — 화면 제목 뒤 첫 '2026.12.01 18:59' */
+  var dt = null;
+  for (i = from; i < lines.length && !dt; i++) {
+    var t = String(lines[i]).trim();
+    if (!t) continue;
+    var dm = /^(\d{4})\s*[.\-\/]\s*(\d{1,2})\s*[.\-\/]\s*(\d{1,2})\s+(\d{1,2})\s*:\s*(\d{1,2})/.exec(t);
+    if (!dm) continue;
+    var mo = parseInt(dm[2], 10), d = parseInt(dm[3], 10);
+    if (!(mo >= 1 && mo <= 12 && d >= 1 && d <= 31)) continue;
+    dt = { date: dm[1] + '-' + gsPad2_(mo) + '-' + gsPad2_(d), time: gsPad2_(parseInt(dm[4], 10)) + ':' + gsPad2_(parseInt(dm[5], 10)) };
+  }
+
+  /* 차량정보 — '58가9954(2010)' 번호판 줄과 그 직전 비어 있지 않은 줄(차종) */
+  var carNo = '', modelRaw = '';
+  var sec = -1;
+  for (i = from; i < lines.length; i++) {
+    if (String(lines[i]).trim() === '차량정보') { sec = i; break; }
+  }
+  for (i = (sec >= 0 ? sec + 1 : from); i < lines.length; i++) {
+    var v = String(lines[i]).trim();
+    if (!v) continue;
+    if (sec >= 0 && i - sec > 8) break;
+    var pm = /^(\d{2,3}\s*[가-힣]\s*\d{4})(?:\s*[（(]\s*\d{2,4}\s*[)）])?$/.exec(v);
+    if (!pm) continue;
+    carNo = gsCarNo_(pm[1]);
+    for (j = i - 1; j > (sec >= 0 ? sec : -1); j--) {
+      var pv = String(lines[j]).trim();
+      if (!pv) continue;
+      if (pv === '차량정보' || pv === '차종' || /^\d{2,3}\s*[가-힣]\s*\d{4}$/.test(pv)) break;
+      modelRaw = pv;
+      break;
+    }
+    break;
+  }
+  if (!carNo) return null;
+
+  /* 라벨 다음의 비어 있지 않은 줄 — 요청내용(조치).
+     고객위치(장소)는 읽지 않는다 — 기타(입고지)는 손으로만 적는 칸이다. */
+  var reqRaw = '';
+  for (j = from; j < lines.length; j++) {
+    if (!/^요청\s*내용/.test(String(lines[j]).trim())) continue;
+    for (var b = j + 1; b < lines.length; b++) {
+      var bv = String(lines[b]).trim();
+      if (!bv) continue;
+      reqRaw = GS_DB_LABELS.indexOf(bv) >= 0 ? '' : bv;
+      break;
+    }
+    break;
+  }
+
+  return {
+    ins: 'DB', carNo: carNo, model: gsModel_(modelRaw), reqRaw: reqRaw, note: '',
+    date: dt ? dt.date : '', time: dt ? dt.time : ''
+  };
+}
+
+/* 화면 한 덩어리 → 기록(조치·사고·중시동·중타수·중잠금까지 채운다). 화면이 아니면 null */
+function gsRecord_(rec) {
+  if (!rec || !rec.carNo) return null;
+  var req = String(rec.reqRaw || '');
+  var acts = gsActs_(req);
+  var accident = /사고\s*견인|사고/.test(req);
+  /* 중시동 — 중형차 시동 완료(배터리 시동)·배터리충전(화물). '시동'만으로는 잡지 않는다 */
+  var jung = /중\s*시\s*동|중형\s*차?\s*시동|충전[^)\n]{0,8}\(\s*화물\s*\)|\(\s*화물\s*\)\s*충전/.test(req);
+  var tasu = /중\s*타\s*수|중형\s*타이어|대형\s*타이어|타이어\s*펑크[^)\n]{0,6}\(\s*화물\s*\)|\(\s*화물\s*\)\s*타이어\s*펑크/.test(req);
+  /* 중잠금 — 화물 잠금장치 해제. 승용차 문 잠금('잠')과는 다른 건 */
+  var lock = /중\s*잠\s*금|잠금\s*장치\s*해[제체][^)\n]{0,8}화물|화물[^)\n]{0,8}잠금\s*장치\s*해[제체]/.test(req);
+  if (jung) { acts = []; accident = false; tasu = false; lock = false; }
+  else if (tasu) { acts = []; accident = false; lock = false; }
+  else if (lock) { acts = []; accident = false; }
+  else if (accident && !acts.length) acts = ['견'];
+  rec.acts = acts;
+  rec.accident = accident;
+  rec.jung = jung;
+  rec.jungTasu = tasu;
+  rec.jungLock = lock;
+  if (!rec.date) rec.date = gsToday_();
+  return rec;
+}
+
+/* 한 덩어리에 화면이 여러 장이면 화면이 바뀌는 줄에서 끊는다 */
+function gsSplitScreens_(lines) {
+  var out = [];
+  var cur = [];
+  function hasValue(list) {
+    for (var i = 0; i < list.length; i++) if (/^\s*\[[^\]]*\]\s*:\s*\S/.test(list[i])) return true;
+    return false;
+  }
+  function flush() {
+    if (cur.length) { out.push(cur.join('\n')); cur = []; }
+  }
+  for (var i = 0; i < lines.length; i++) {
+    var t = String(lines[i]);
+    var top = /^\s*\[\s*grp_auth01\s*\]/.test(t);
+    var dbt = /^\s*\[\s*index\s*:\s*\d+\s*\]\s*:\s*긴급출동\s*상세정보/.test(t);
+    if ((top || dbt) && hasValue(cur)) flush();
+    cur.push(t);
+  }
+  flush();
+  return out;
+}
+
+/* 화면 글자 한 덩어리(또는 ===CHULDO=== 로 묶인 여러 덩어리) → 기록 목록 */
+function parseScreenText_(raw) {
+  var text = String(raw == null ? '' : raw).replace(/\r\n?/g, '\n').replace(/^\uFEFF/, '');
+  var lines = text.split('\n');
+  var blocks = [], cur = [];
+  for (var i = 0; i < lines.length; i++) {
+    if (/^[ \t]*={3,}[ \t]*CHULDO[ \t]*={3,}[ \t]*$/i.test(lines[i])) {
+      if (cur.length) { blocks.push(cur); cur = []; }
+      continue;
+    }
+    cur.push(lines[i]);
+  }
+  if (cur.length) blocks.push(cur);
+
+  var out = [], seen = {};
+  for (var b = 0; b < blocks.length; b++) {
+    var parts = gsSplitScreens_(blocks[b]);
+    for (var p = 0; p < parts.length; p++) {
+      var chunk = parts[p];
+      var rec = null;
+      if (gsIsHyundai_(chunk)) rec = gsParseHyundai_(chunk);
+      if (!rec && gsIsDbScreen_(chunk)) rec = gsParseDb_(chunk);
+      rec = gsRecord_(rec);
+      if (!rec) continue;
+      /* 같은 차라도 접수 시각이 다르면 다른 건 — 같은 시각이어도 조치(구/견)가 다르면 다른 건 */
+      var key = rec.ins + '|' + rec.date + '|' + (rec.time || '') + '|' + rec.carNo + '|' + gsActCode_(rec);
+      if (seen[key]) continue;
+      seen[key] = true;
+      out.push(rec);
+    }
+  }
+  return out;
+}
+
+/* 조치 코드 — id·중복 판정에 쓰는 안전한 글자 ('타/수' → '타수', 없으면 'none') */
+function gsActCodeOf_(act) {
+  var s = String(act == null ? '' : act).replace(/[^0-9A-Za-z가-힣]/g, '');
+  return s || 'none';
+}
+
+function gsActCode_(rec) {
+  /* 중시동·중타수·중잠금은 조치 12칸(acts)을 쓰지 않는다 — id·중복 판정에 이름을 그대로 넣는다 */
+  if (rec && rec.jung) return '중시동';
+  if (rec && rec.jungTasu) return '중타수';
+  if (rec && rec.jungLock) return '중잠금';
+  return gsActCodeOf_((rec && rec.acts && rec.acts[0]) || '');
+}
+
+/* 화면 값으로 만드는 결정적 id — 같은 화면을 여러 번 보내도 같은 id.
+   조치(구/견)까지 넣어, 같은 날·같은 차·같은 시분이어도 조치가 다르면 다른 id 가 된다. */
+function gsScreenId_(rec) {
+  var d = String(rec.date || '').replace(/[^0-9]/g, '');
+  var t = String(rec.time || '').replace(/[^0-9]/g, '');
+  var car = String(rec.carNo || '').replace(/[^0-9A-Za-z]/g, '');
+  var co = rec.ins === 'DB' ? 'DB' : 'HD';
+  return 'scr_' + (d || 'x') + (t ? '_' + t : '') + '_' + (car || 'x') + '_' + co + '_' + gsActCode_(rec);
+}
+
+/* 시트 줄에 적힌 기록 시각(ms) — 원본JSON 의 updatedAt/ts, 없으면 수정시각 칸 */
+function gsRowStampMs_(row) {
+  var raw = String((row && row['원본JSON']) || '');
+  if (raw) {
+    try {
+      var d = JSON.parse(raw);
+      var v = Number((d && (d.updatedAt || d.ts)) || 0);
+      if (v) return v;
+    } catch (ignore) {}
+  }
+  var s = String((row && row['수정시각']) || '').trim();
+  if (s) {
+    var t = new Date(s).getTime();
+    if (!isNaN(t)) return t;
+  }
+  return 0;
+}
+
+/* 시트 줄에 적힌 조치 코드 — 원본JSON.acts[0], 없으면 조치사항 첫 낱말 */
+function gsRowActCode_(row) {
+  var act = '';
+  var raw = String((row && row['원본JSON']) || '');
+  if (raw) {
+    try {
+      var d = JSON.parse(raw);
+      if (d && d.jung) act = '중시동';
+      else if (d && d.jungTasu) act = '중타수';
+      else if (d && d.jungLock) act = '중잠금';
+      else if (d && d.acts && d.acts.length) act = String(d.acts[0]);
+    } catch (ignore) {}
+  }
+  if (!act) {
+    var memoCell = String((row && row['기타(입고지)']) || '');
+    if (/중\s*시\s*동/.test(memoCell)) act = '중시동';
+    else if (/중\s*타\s*수/.test(memoCell)) act = '중타수';
+    else if (/중\s*잠\s*금/.test(memoCell)) act = '중잠금';
+  }
+  if (!act) {
+    var cell = String((row && row['조치사항']) || '').replace(/\s+/g, ' ').trim();
+    if (cell) act = cell.split(' ')[0];
+  }
+  return gsActCodeOf_(act);
+}
+
+/* 같은 건이 이미 시트에 있는지
+   ① 같은 id(같은 접수일시·같은 조치) — 볼륨을 여러 번 눌러도 이 줄로 모인다
+   ② 앱이 문자로 먼저 담은 같은 건 — 보험사·날짜·차번이 같고 기록 시각이 접수 시각과 10분 안이며
+      조치가 같을 때(기존 줄의 조치가 비어 있으면 같은 건으로 본다)
+      (같은 날 같은 차가 시간을 달리해 두 번 나간 건, 같은 시각이라도 구난·견인이 다른 건은
+       ②에 걸리지 않아 새 줄로 남는다) */
+function gsFindScreenRow_(list, rec) {
+  var id = gsScreenId_(rec);
+  var oldId = id.replace(/_[^_]+$/, '');   /* 이 패치 전에 저장된 id — 조치 코드가 없는 모양 */
+  var i;
+  for (i = 0; i < (list || []).length; i++) {
+    var rid = String(list[i].id || '');
+    if (rid === id) return list[i];
+    /* 조치 코드가 붙기 전에 저장된 같은 화면 — 조치가 같거나 그 줄의 조치가 비어 있을 때만 같은 건 */
+    if (rid === oldId) {
+      var oact = gsRowActCode_(list[i]);
+      if (oact === 'none' || oact === gsActCode_(rec)) return list[i];
+    }
+  }
+  if (!rec.time) return null;
+  var mt = /^(\d{1,2}):(\d{1,2})$/.exec(String(rec.time));
+  if (!mt) return null;
+  var want = parseInt(mt[1], 10) * 60 + parseInt(mt[2], 10);
+  var wantIns = rec.ins === 'DB' ? 'DB' : '현대';
+  for (i = 0; i < list.length; i++) {
+    var r = list[i];
+    if (String(r['보험사'] || '') !== wantIns) continue;
+    if (String(r['날짜'] || '') !== rec.date) continue;
+    if (String(r['차번'] || '') !== rec.carNo) continue;
+    /* 조치가 다르면(기존 구 vs 새 견) 같은 출동이 아니다 — 합치지 않고 새 줄로 남긴다 */
+    var rowAct = gsRowActCode_(r);
+    if (rowAct !== 'none' && rowAct !== gsActCode_(rec)) continue;
+    var ms = gsRowStampMs_(r);
+    if (!ms) continue;
+    var dm = new Date(ms);
+    var mins = parseInt(Utilities.formatDate(dm, Session.getScriptTimeZone(), 'HH'), 10) * 60 +
+      parseInt(Utilities.formatDate(dm, Session.getScriptTimeZone(), 'mm'), 10);
+    if (Math.abs(mins - want) <= 10) return r;
+  }
+  return null;
+}
+
+/* 기록 하나 → 시트 한 줄 (HEADERS 와 같은 열쇠 + 앱이 되살릴 원본JSON) */
+function gsScreenRow_(rec, old) {
+  var now = Date.now();
+  var base = null;
+  if (old) {
+    try { base = JSON.parse(String(old['원본JSON'] || '')); } catch (ignore) { base = null; }
+  }
+  if (!base || typeof base !== 'object') base = {};
+  var id = String((old && old.id) || '') || gsScreenId_(rec);
+  var memo = String(base.memo || '');   /* 자동 불러오기는 기타(입고지)를 건드리지 않는다 — 손으로 적은 base.memo 만 지킨다 */
+  var raw = {
+    id: id, date: rec.date, ins: rec.ins, carNo: rec.carNo, model: rec.model,
+    acts: rec.acts || [], jung: !!rec.jung, jungTasu: !!rec.jungTasu, jungLock: !!rec.jungLock,
+    accident: !!rec.accident,
+    memo: memo, ts: Number(base.ts || 0) || now, updatedAt: now
+  };
+  if (rec.time) raw.time = String(rec.time);   /* 접수 시각(HH:MM) — 같은 날 같은 차 두 건을 가른다 */
+  if (base.seq != null) raw.seq = base.seq;
+  if (base.srcHash) raw.srcHash = String(base.srcHash);
+  if (base.excluded) { raw.excluded = true; raw.excludedAt = Number(base.excludedAt || 0) || now; }
+
+  /* 중시동은 전용 칸('중시동' O)에 적히므로 기타(입고지)에는 싣지 않는다(앱이 시트로 보내는 줄과 같은 모양).
+     중타수·중잠금은 전용 칸이 없어 기타(입고지) 맨 앞에 적는다. */
+  var tag = rec.jungTasu ? '중타수' : (rec.jungLock ? '중잠금' : '');
+  var memoCell = tag + (tag && memo ? ' ' : '') + memo;
+  return {
+    id: id,
+    '보험사': rec.ins === 'DB' ? 'DB' : '현대',
+    '날짜': rec.date,
+    '차번': rec.carNo,
+    '차종': rec.model,
+    '조치사항': (rec.acts || []).join(' '),
+    '중시동': rec.jung ? 'O' : '',
+    '사고견인(사)': rec.accident ? 'O' : '',
+    '기타(입고지)': memoCell,
+    '이관/취소': base.excluded ? 'O' : '',
+    '수정시각': new Date(now).toISOString(),
+    '원본JSON': JSON.stringify(raw)
+  };
+}
+
+/* 화면 글자 → 그 달 탭에 저장 (doPost 의 action 'screen') */
+function applyScreenText_(raw) {
+  var recs = parseScreenText_(raw);
+  var ss = ss_();
+  var existing = rowsToObjects_(readAllRows_(ss));
+  var rows = [], saved = [], seen = {};
+  for (var i = 0; i < recs.length; i++) {
+    var rec = recs[i];
+    var row = gsScreenRow_(rec, gsFindScreenRow_(existing, rec));
+    var key = String(row.id);
+    if (seen[key]) continue;
+    seen[key] = true;
+    rows.push(row);
+    saved.push({ id: row.id, ins: rec.ins, date: rec.date, time: rec.time, carNo: rec.carNo, model: rec.model,
+      acts: rec.acts, jung: !!rec.jung, jungTasu: !!rec.jungTasu, jungLock: !!rec.jungLock, note: '' });
+  }
+  if (!rows.length) {
+    throw new Error('화면 글자에서 출동 건을 찾지 못했습니다 — 현대해상/DB손해보험 앱의 출동 화면 글자인지 확인해 주세요');
+  }
+  var res = applyChanges_({ rows: rows });
+  res.saved = saved;
+  return res;
+}
+
+/* ── 기존 시트의 5자 이상 긴 차명을 4자 이하로 정리 (doPost action 'fixmodels') ──
+   차종 칸만 고친다. dryRun 이면 무엇이 바뀔지만 돌려준다. */
+function fixModels_(dryRun) {
+  var ss = ss_();
+  var sheets = dataSheets_(ss);
+  var col = HEADERS.indexOf('차종') + 1;
+  if (col < 1) throw new Error('차종 칸을 찾지 못했습니다');
+  var checked = 0, fixed = 0, samples = [], byTab = {};
+  for (var i = 0; i < sheets.length; i++) {
+    var sh = sheets[i];
+    var last = sh.getLastRow();
+    if (last < 2) continue;
+    var rng = sh.getRange(2, col, last - 1, 1);
+    var vals = rng.getValues();
+    var out = [];
+    var tabFixed = 0;
+    for (var r = 0; r < vals.length; r++) {
+      var cur = String(vals[r][0] == null ? '' : vals[r][0]).trim();
+      checked++;
+      var to = cur;
+      if (gsIsLongModel_(cur)) {
+        var short = gsShortModel_(cur);
+        if (short) to = short;
+      }
+      if (to !== cur) {
+        if (samples.length < 12) samples.push({ tab: sh.getName(), from: cur, to: to });
+        tabFixed++;
+      }
+      out.push([to]);
+    }
+    if (tabFixed) {
+      fixed += tabFixed;
+      byTab[sh.getName()] = tabFixed;
+      if (!dryRun) {
+        rng.setNumberFormat('@');
+        rng.setValues(out);
+      }
+    }
+  }
+  return { ok: true, action: 'fixmodels', dryRun: !!dryRun, checked: checked, fixed: fixed,
+    byTab: byTab, samples: samples, tabs: dataSheetNames_(ss) };
+}
+
+function checkToken_(given) {
+  if (!TOKEN) return;
+  if (String(given == null ? '' : given) !== TOKEN) {
+    throw new Error('비밀 키가 다릅니다 — 앱의 비밀 키 칸과 Code.gs 의 TOKEN 을 똑같이 맞춰 주세요');
+  }
+}
+
+function out_(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+/* ─────────── 시트 · 탭 준비 ─────────── */
+
+function ss_() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) {
+    throw new Error('시트에 연결된 스크립트가 아닙니다. 스프레드시트에서 확장 프로그램 → Apps Script 로 열어 주세요');
+  }
+  return ss;
+}
+
+function isMonthTab_(name) { return MONTH_TAB.test(String(name == null ? '' : name)); }
+function isDataTab_(name) {
+  var n = String(name == null ? '' : name);
+  return isMonthTab_(n) || n === SHEET_NAME;
+}
+
+/* 이 스크립트가 관리하는 탭들 — 달 탭은 이름 순(오래된 달 먼저), '출동일지'는 맨 뒤 */
+function dataSheets_(ss) {
+  ss = ss || ss_();
+  var all = ss.getSheets();
+  var out = [];
+  for (var i = 0; i < all.length; i++) {
+    if (isDataTab_(all[i].getName())) out.push(all[i]);
+  }
+  out.sort(function (a, b) {
+    var an = a.getName(), bn = b.getName();
+    if (an === SHEET_NAME) return 1;
+    if (bn === SHEET_NAME) return -1;
+    return an < bn ? -1 : (an > bn ? 1 : 0);
+  });
+  return out;
+}
+
+function dataSheetNames_(ss) {
+  var sheets = dataSheets_(ss);
+  var names = [];
+  for (var i = 0; i < sheets.length; i++) names.push(sheets[i].getName());
+  return names;
+}
+
+function ensureMonthSheet_(ss, name) {
+  var sh = ss.getSheetByName(name);
+  if (!sh) {
+    sh = ss.insertSheet(name);
+    dropDefaultSheet_(ss, sh);
+  }
+  ensureHeader_(sh);
+  return sh;
+}
+
+/* sheets.new 로 만든 기본 빈 탭(Sheet1·시트1)이 남아 있으면 정리한다.
+   내용이 있는 탭이나 이름이 다른 탭은 건드리지 않는다. */
+function dropDefaultSheet_(ss, keep) {
+  var all = ss.getSheets();
+  if (all.length !== 2) return;
+  var other = all[0] === keep ? all[1] : all[0];
+  if (!other || other === keep) return;
+  if (isDataTab_(other.getName())) return;
+  if (!/^(sheet|시트)\s*\d+$/i.test(other.getName())) return;
+  if (other.getLastRow() !== 0) return;
+  try { ss.deleteSheet(other); } catch (ignore) {}
+}
+
+function ensureHeader_(sh) {
+  var need = sh.getMaxColumns() < HEADERS.length;
+  if (need) sh.insertColumnsAfter(sh.getMaxColumns(), HEADERS.length - sh.getMaxColumns());
+  var cur = sh.getRange(1, 1, 1, HEADERS.length).getValues()[0];
+  var same = true;
+  for (var i = 0; i < HEADERS.length; i++) {
+    if (String(cur[i] == null ? '' : cur[i]) !== HEADERS[i]) { same = false; break; }
+  }
+  if (!same) {
+    var head = sh.getRange(1, 1, 1, HEADERS.length);
+    head.setNumberFormat('@');
+    head.setValues([HEADERS]).setFontWeight('bold');
+  }
+  if (sh.getFrozenRows() < 1) sh.setFrozenRows(1);
+}
+
+/* ─────────── 읽기 · 쓰기 ─────────── */
+
+function readTab_(sh) {
+  var last = sh.getLastRow();
+  if (last < 2) return [];
+  var values = sh.getRange(2, 1, last - 1, HEADERS.length).getValues();
+  var rows = [];
+  for (var i = 0; i < values.length; i++) {
+    var v = values[i];
+    var hasData = false;
+    for (var c = 0; c < HEADERS.length; c++) {
+      if (String(v[c] == null ? '' : v[c]) !== '') { hasData = true; break; }
+    }
+    if (!hasData) continue;
+    var a = [];
+    for (var k = 0; k < HEADERS.length; k++) a.push(normCell_(v[k], k));
+    rows.push(a);
+  }
+  return rows;
+}
+
+/* 관리하는 모든 탭의 줄을 모아 하나의 목록으로 */
+function readAllRows_(ss) {
+  ss = ss || ss_();
+  if (!ss) return [];
+  var sheets = dataSheets_(ss);
+  var out = [];
+  for (var i = 0; i < sheets.length; i++) {
+    var rows = readTab_(sheets[i]);
+    for (var j = 0; j < rows.length; j++) out.push(rows[j]);
+  }
+  return out;
+}
+
+/* 날짜 칸은 Date 로 돌아오는 경우가 있어 글자로 바꿔 준다 */
+function normCell_(v, idx) {
+  if (v instanceof Date) {
+    if (idx === 2) return Utilities.formatDate(v, Session.getScriptTimeZone(), 'yyyy-MM-dd');
+    return v.toISOString();
+  }
+  if (v == null) return '';
+  return String(v);
+}
+
+/* 탭 하나의 데이터 줄을 rows 로 그대로 맞춘다 (2행부터 덮어쓰고 남는 줄은 지운다) */
+function writeTab_(sh, rows) {
+  var clearTo = Math.max(sh.getLastRow() - 1, 0);
+  if (clearTo > 0) {
+    var cols = Math.max(sh.getLastColumn(), HEADERS.length);
+    sh.getRange(2, 1, clearTo, cols).clearContent();
+  }
+  if (!rows || !rows.length) return;
+  if (sh.getMaxRows() < rows.length + 1) {
+    sh.insertRowsAfter(sh.getMaxRows(), rows.length + 1 - sh.getMaxRows());
+  }
+  var rng = sh.getRange(2, 1, rows.length, HEADERS.length);
+  rng.setNumberFormat('@');
+  rng.setValues(rows);
+}
+
+/* 행 하나를 머리글 순서의 배열로 */
+function toArray_(o) {
+  var a = [];
+  if (Array.isArray(o)) {
+    for (var i = 0; i < HEADERS.length; i++) a.push(o[i] == null ? '' : String(o[i]));
+    return a;
+  }
+  for (var k = 0; k < HEADERS.length; k++) {
+    var v = o ? o[HEADERS[k]] : '';
+    a.push(v == null ? '' : String(v));
+  }
+  return a;
+}
+
+function rowKey_(a) {
+  var id = String(a[0] || '');
+  if (id) return 'id:' + id;
+  return 'k:' + String(a[2] || '') + '|' + String(a[1] || '') + '|' + String(a[3] || '');
+}
+
+function rowsToObjects_(rows) {
+  return rows.map(function (a) {
+    var o = {};
+    for (var i = 0; i < HEADERS.length; i++) o[HEADERS[i]] = a[i];
+    return o;
+  });
+}
+
+function isUsable_(a) {
+  return String(a[2] || '') !== '' || String(a[3] || '') !== '';
+}
+
+/* ─────────── 날짜 → 탭 이름 ─────────── */
+
+/* 줄에서 날짜 글자만 꺼낸다 (머리글 '날짜' 칸 또는 row.date) */
+function dateOf_(o) {
+  if (o == null) return '';
+  var v;
+  if (Array.isArray(o)) v = o[2];
+  else v = (o['날짜'] != null && o['날짜'] !== '') ? o['날짜'] : o.date;
+  if (v instanceof Date) return Utilities.formatDate(v, Session.getScriptTimeZone(), 'yyyy-MM-dd');
+  return String(v == null ? '' : v).trim();
+}
+
+/* YYYY-MM-DD → YYYY-MM (달 탭 이름). 알 수 없으면 '' */
+function monthOf_(o) {
+  var s = dateOf_(o);
+  var m = /^(\d{4})[-.\/](\d{1,2})([-.\/]|$)/.exec(s);
+  if (!m) return '';
+  var mm = Number(m[2]);
+  if (!(mm >= 1 && mm <= 12)) return '';
+  var out = m[1] + '-' + (mm < 10 ? '0' : '') + mm;
+  return MONTH_TAB.test(out) ? out : '';
+}
+
+/* 이 줄이 들어갈 탭 이름 — 달을 알면 그 달 탭, 아니면 '출동일지' */
+function tabNameFor_(o) {
+  return monthOf_(o) || SHEET_NAME;
+}
+
+/* ─────────── 메모리 위의 시트 모델 ───────────
+   탭을 하나씩 읽어 메모리에서 고친 뒤, 바뀐 탭만 다시 쓴다. */
+
+function loadModel_(ss) {
+  var sheets = dataSheets_(ss);
+  var model = [];
+  for (var i = 0; i < sheets.length; i++) {
+    model.push({ sheet: sheets[i], name: sheets[i].getName(), rows: readTab_(sheets[i]), dirty: false });
+  }
+  return model;
+}
+
+function modelTab_(ss, model, name) {
+  for (var i = 0; i < model.length; i++) if (model[i].name === name) return model[i];
+  var sh = ensureMonthSheet_(ss, name);
+  var t = { sheet: sh, name: name, rows: [], dirty: true };
+  model.push(t);
+  return t;
+}
+
+function findKey_(model, key) {
+  for (var i = 0; i < model.length; i++) {
+    var rows = model[i].rows;
+    for (var j = 0; j < rows.length; j++) {
+      if (rowKey_(rows[j]) === key) return { tab: model[i], idx: j };
+    }
+  }
+  return null;
+}
+
+function writeModel_(model) {
+  var n = 0;
+  for (var i = 0; i < model.length; i++) {
+    var t = model[i];
+    if (!t.dirty || !t.sheet) continue;
+    writeTab_(t.sheet, t.rows);
+    n++;
+  }
+  return n;
+}
+
+/* 빈 데이터 탭 정리 — 스프레드시트에는 시트가 최소 1개는 남아야 한다 */
+function cleanupEmpty_(ss, onlyNames) {
+  var allow = null;
+  if (onlyNames) {
+    allow = {};
+    for (var i = 0; i < onlyNames.length; i++) allow[onlyNames[i]] = true;
+  }
+  var sheets = dataSheets_(ss);
+  for (var k = 0; k < sheets.length; k++) {
+    var sh = sheets[k];
+    if (allow && !allow[sh.getName()]) continue;
+    if (sh.getLastRow() < 2) {
+      if (ss.getSheets().length <= 1) continue;
+      ss.deleteSheet(sh);
+    }
+  }
+  if (!dataSheets_(ss).length) ensureMonthSheet_(ss, SHEET_NAME);
+}
+
+/* 관리하는 탭이 모두 비었으면 빈 '출동일지' 탭 하나만 남긴다 */
+function ensureBaseWhenEmpty_(ss) {
+  var sheets = dataSheets_(ss);
+  var i;
+  for (i = 0; i < sheets.length; i++) {
+    if (sheets[i].getLastRow() >= 2) return;
+  }
+  ensureMonthSheet_(ss, SHEET_NAME);
+  sheets = dataSheets_(ss);
+  for (i = 0; i < sheets.length; i++) {
+    var sh = sheets[i];
+    if (sh.getName() === SHEET_NAME) continue;
+    if (sh.getLastRow() < 2 && ss.getSheets().length > 1) ss.deleteSheet(sh);
+  }
+}
+
+/* ─────────── 동작들 ─────────── */
+
+/* 저장/삭제 — id 가 같으면 그 줄을 갱신하고, 다른 탭(다른 달)에 같은 id 가 있으면 그 줄은 지운다 */
+function applyChanges_(body) {
+  var ss = ss_();
+  var model = loadModel_(ss);
+  var added = 0, updated = 0, deleted = 0, moved = 0;
+  var i;
+
+  var dels = body.deletes || body.ids || [];
+  if (!Array.isArray(dels)) dels = [dels];
+  for (i = 0; i < dels.length; i++) {
+    var did = String(dels[i] == null ? '' : dels[i]).trim();
+    if (!did) continue;
+    var hitD = findKey_(model, 'id:' + did);
+    if (hitD) { hitD.tab.rows.splice(hitD.idx, 1); hitD.tab.dirty = true; deleted++; }
+  }
+
+  var inRows = body.rows || body.row || [];
+  if (!Array.isArray(inRows)) inRows = [inRows];
+  for (i = 0; i < inRows.length; i++) {
+    var a = toArray_(inRows[i]);
+    if (!isUsable_(a)) continue;
+    var key = rowKey_(a);
+    var target = modelTab_(ss, model, tabNameFor_(a));
+    var at = findKey_(model, key);
+    if (at) {
+      if (at.tab === target) {
+        target.rows[at.idx] = a;
+        updated++;
+      } else {
+        at.tab.rows.splice(at.idx, 1);
+        at.tab.dirty = true;
+        target.rows.push(a);
+        updated++;
+        moved++;
+      }
+    } else {
+      target.rows.push(a);
+      added++;
+    }
+    target.dirty = true;
+  }
+
+  writeModel_(model);
+
+  /* 이번에 비게 된 탭만 지운다 (손대지 않은 빈 달 탭은 그대로 둔다) */
+  var emptied = [];
+  for (i = 0; i < model.length; i++) {
+    if (model[i].dirty && !model[i].rows.length) emptied.push(model[i].name);
+  }
+  if (emptied.length) cleanupEmpty_(ss, emptied);
+  ensureBaseWhenEmpty_(ss);
+
+  return {
+    count: readAllRows_(ss).length, added: added, updated: updated,
+    deleted: deleted, moved: moved, tabs: dataSheetNames_(ss)
+  };
+}
+
+/* 폰의 기록 전체로 시트를 그대로 맞춘다 (지금 전체 백업) — 달별로 나눠 쓴다 */
+function replaceAll_(list) {
+  var ss = ss_();
+  var groups = {};
+  var order = [];
+  var i, j;
+
+  for (i = 0; i < (list || []).length; i++) {
+    var a = toArray_(list[i]);
+    if (!isUsable_(a)) continue;
+    var name = tabNameFor_(a);
+    if (!groups[name]) { groups[name] = []; order.push(name); }
+    groups[name].push(a);
+  }
+
+  /* 같은 id 가 두 번 와도 한 줄만 남긴다 (뒤에 온 줄이 이긴다) */
+  for (i = 0; i < order.length; i++) {
+    var src = groups[order[i]];
+    var seen = {};
+    var uniq = [];
+    for (j = 0; j < src.length; j++) {
+      var key = rowKey_(src[j]);
+      if (seen[key] != null) uniq[seen[key]] = src[j];
+      else { seen[key] = uniq.length; uniq.push(src[j]); }
+    }
+    groups[order[i]] = uniq;
+  }
+
+  var count = 0;
+  var existing = dataSheets_(ss);
+  for (i = 0; i < existing.length; i++) {
+    var sh = existing[i];
+    var nm = sh.getName();
+    ensureHeader_(sh);
+    if (groups[nm]) { writeTab_(sh, groups[nm]); count += groups[nm].length; delete groups[nm]; }
+    else writeTab_(sh, []);
+  }
+  for (i = 0; i < order.length; i++) {
+    var nm2 = order[i];
+    if (!groups[nm2]) continue;
+    var target = ensureMonthSheet_(ss, nm2);
+    writeTab_(target, groups[nm2]);
+    count += groups[nm2].length;
+    delete groups[nm2];
+  }
+
+  cleanupEmpty_(ss, null);
+  ensureBaseWhenEmpty_(ss);
+
+  return { count: count, added: count, updated: 0, deleted: 0, tabs: dataSheetNames_(ss) };
+}
+
+/* 옛 '출동일지' 탭에 날짜가 있는 줄을 달 탭으로 옮긴다 (한 번만 하면 된다) */
+function migrateLegacy_() {
+  var ss = ss_();
+  var base = ss.getSheetByName(SHEET_NAME);
+  var empty = { moved: 0, count: readAllRows_(ss).length, tabs: dataSheetNames_(ss) };
+  if (!base) return empty;
+
+  var rows = readTab_(base);
+  var move = [];
+  var keep = [];
+  var i;
+  for (i = 0; i < rows.length; i++) {
+    if (monthOf_(rows[i])) move.push(rows[i]);
+    else keep.push(rows[i]);
+  }
+  if (!move.length) return empty;
+
+  var model = loadModel_(ss);
+  var baseTab = null;
+  for (i = 0; i < model.length; i++) if (model[i].name === SHEET_NAME) baseTab = model[i];
+  if (baseTab) { baseTab.rows = keep; baseTab.dirty = true; }
+
+  for (i = 0; i < move.length; i++) {
+    var target = modelTab_(ss, model, tabNameFor_(move[i]));
+    target.rows.push(move[i]);
+    target.dirty = true;
+  }
+  writeModel_(model);
+  cleanupEmpty_(ss, [SHEET_NAME]);
+  ensureBaseWhenEmpty_(ss);
+
+  return { moved: move.length, count: readAllRows_(ss).length, tabs: dataSheetNames_(ss) };
+}
+
+/* ─────────── 확인용 ─────────── */
+function testSheet() {
+  var ss = ss_();
+  var sheets = dataSheets_(ss);
+  Logger.log('탭 ' + sheets.length + '개 / 전체 ' + readAllRows_(ss).length + '줄');
+  for (var i = 0; i < sheets.length; i++) {
+    Logger.log(' - ' + sheets[i].getName() + ': ' + Math.max(sheets[i].getLastRow() - 1, 0) + '줄');
+  }
+}
