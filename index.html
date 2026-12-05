@@ -587,7 +587,7 @@ html.need-lock body>.app,html.need-lock body>.tabbar{visibility:hidden!important
           <input id="fCarNo" class="carno" inputmode="numeric" maxlength="4" placeholder="5893" autocomplete="off">
         </div>
         <div class="fg">
-          <label>차종 <span class="sub">긴 이름은 자동으로 줄임</span></label>
+          <label>차종 <span class="sub">긴 이름은 4자까지 줄임</span></label>
           <input id="fModel" placeholder="예: 베뉴" autocomplete="off">
           <div class="chips" id="modelChips"></div>
         </div>
@@ -635,6 +635,16 @@ html.need-lock body>.app,html.need-lock body>.tabbar{visibility:hidden!important
           <button type="button" data-o="asc">과거순</button>
         </div>
       </div>
+      <!-- ✂️ 차명 — 4자를 넘는 긴 차명만 골라 보고 한 번에 정리 -->
+      <div class="date-row" style="gap:8px;margin-top:8px">
+        <span style="flex:0 0 auto;font-size:13px;font-weight:800;color:#5b6676">✂️ 차명</span>
+        <div class="seg small" id="lModelSeg" style="flex:1 1 auto" aria-label="차명 보기">
+          <button type="button" data-mf="" class="on">전체</button>
+          <button type="button" data-mf="long">긴 차명만 <b id="lLongN">0</b></button>
+        </div>
+        <button type="button" class="mini" id="btnModelFix" hidden>✂️ 4자로 정리</button>
+      </div>
+      <p class="note" id="lLongInfo" hidden></p>
       <!-- 📅 날짜로 보기 — 그 달 기록이 있는 날짜를 눌러 그날 출동만 본다 -->
       <div class="daybar-head">
         <span class="t">📅 날짜로 보기</span>
@@ -827,7 +837,7 @@ html.need-lock body>.app,html.need-lock body>.tabbar{visibility:hidden!important
           · <b>삼성 인터넷</b>: 오른쪽 위 메뉴 ⋮ → 인쇄 → 프린터에서 ‘PDF로 저장’을 고르면 파일로도 남길 수 있습니다.<br>
           · <b>크롬</b>: ⋮ → 공유 → 인쇄.<br>
           · A4 한 장에 40줄까지 들어가고, 맨 아래 <b>합계 줄</b>에 그 장의 항목별 건수와 총 건수가 자동으로 찍힙니다. 40건이 넘으면 다음 장에 제목·합계와 함께 이어집니다.<br>
-          · 차종은 긴 이름을 줄여서 찍습니다 (베라크루즈 → <b>베라</b>, 팰리세이드 → <b>팰리</b>, 트레일블레이저 → <b>트블</b>).<br>
+          · 차종은 긴 이름을 <b>4자까지</b> 줄여서 찍습니다 (베라크루즈 → <b>베라</b>, 팰리세이드 → <b>팰리</b>, 그랜드스타렉스 → <b>스타렉스</b>, 지프 체로키 → <b>지프</b>).<br>
           · <b>사고견인 (사)</b>을 켠 건은 <b>견</b> 칸 왼쪽 위에 작은 <b>사</b>가 찍힙니다 (손글씨 일지와 같은 자리).<br>
           · <b>표지 포함</b>을 켜두면 맨 첫 장에 <b>그 달 표지</b>가 함께 인쇄되고, 끄면 일지만 나옵니다.<br>
           · 표지의 제목·입고·지출·계좌는 <b>✏️ 표지 내용 수정</b>에서 달마다 따로 고칠 수 있습니다.<br>
@@ -1045,6 +1055,10 @@ function doPost(e) {
 
     var action = String(body.action || 'upsert').toLowerCase();
     var res;
+    if (action === 'fixmodels') {
+      /* 기존 시트의 5자 이상 긴 차명을 4자 이하로 정리 (dryRun: true 면 확인만) */
+      return out_(fixModels_(body.dryRun === true || body.dryRun === 'true'));
+    }
     if (action === 'upsert' || action === 'upsertmany') {
       res = applyChanges_({
         rows: body.row ? [body.row] : (body.rows || []),
@@ -1135,11 +1149,13 @@ var GS_KEYWORDS = [
 
 /* 차종에서 빼는 연료·트림 낱말 (앱과 같은 표) */
 var GS_TRIM = ['TGDI', 'GDI', 'CRDI', 'TDI', 'MPI', 'CVVT', 'LPi', 'LPI', 'LPE', 'LPG', 'HEV', 'PHEV', 'EV',
-  '디젤', '가솔린', '휘발유', '전기', '하이브리드', '터보', '터보차저', '오토', '자동', '수동', 'AWD', '2WD', '4WD', 'T'];
+  '디젤', '가솔린', '휘발유', '전기', '하이브리드', '터보', '터보차저', '오토', '자동', '수동', 'AWD', '2WD', '4WD', 'T',
+  'XDRIVE', '4MATIC', 'TFSI', 'QUATTRO', 'LIMITED', 'NOBLESSE', 'SIGNATURE', 'PRESTIGE', 'PREMIUM',
+  'INSPIRATION', 'EXCLUSIVE', 'CALIGRAPHY', '일렉트릭', '플러그인', '세단', '트럭', '냉동', '냉동탑', '탑차', '윙바디', '쿠페'];
 
 /* 긴 차명 축약 (앱과 같은 표) */
 var GS_MODEL_SHORT = [
-  ['트레일블레이저', '트블'],
+  ['트레일블레이저', '트레일'],
   ['렉스턴스포츠칸', '렉스턴'], ['렉스턴스포츠', '렉스턴'],
   ['코란도투리스모', '코란도'], ['코란도스포츠', '코란도'],
   ['카니발하이리무진', '카니발'], ['그랜드카니발', '카니발'], ['GRANDCARNIVAL', 'CARNIVAL'],
@@ -1147,20 +1163,115 @@ var GS_MODEL_SHORT = [
   ['싼타페더프라임', '싼타페'], ['스포티지더볼드', '스포티지'], ['모하비더마스터', '모하비'],
   ['티볼리에어', '티볼리'], ['맥스크루즈', '맥스'],
   ['베라크루즈', '베라'], ['팰리세이드', '팰리'], ['펠리세이드', '팰리'], ['펠리', '팰리'],
-  ['포터2', '포터'], ['봉고3', '봉고']
+  ['포터2', '포터'], ['봉고3', '봉고'],
+  ['코란도C', '코란도'], ['코란도스포츠', '코란도'], ['코란도투리스모', '코란도'],
+  ['G4렉스턴', '렉스턴'], ['렉스턴스포츠', '렉스턴'], ['렉스턴스포츠칸', '렉스턴'],
+  ['아이오닉5', '아이오닉'], ['아이오닉6', '아이오닉'], ['아이오닉일렉트릭', '아이오닉'],
+  ['코나일렉트릭', '코나'], ['넥스트스파크', '스파크'], ['더뉴스파크', '스파크'],
+  ['트랙스크로스오버', '트랙스'], ['스포티지하이브리드', '스포티지'], ['싼타페하이브리드', '싼타페'],
+  ['모델3', '모델3'], ['모델Y', '모델Y'], ['모델S', '모델S'], ['모델X', '모델X'],
+  ['한국쓰리축', '쓰리축']
 ];
 
 var GS_MODEL_TAIL = ['하이리무진', '투리스모', '스포츠칸', '더마스터', '더볼드', '더프라임',
-  '프리미어', '롱레인지', '초장축', '뉴라이즈', '리무진', '스포츠', '장축', '단축', '에어', '크루즈', '카고', '세대', '인승'];
-var GS_MODEL_TAIL_LATIN = ['PREMIER', 'SPORTS', 'SPORT', 'LONG', 'PLUS', 'NEO'];
+  '프리미어', '롱레인지', '초장축', '뉴라이즈', '리무진', '스포츠', '장축', '단축', '에어', '크루즈', '카고', '세대', '인승',
+  '리미티드', '노블레스', '시그니처', '프레스티지', '인스퍼레이션', '익스클루시브', '캘리그래피', '에디션',
+  '일렉트릭', '플러그인', '쿠페', '세단', '트럭', '냉동', '윙바디', '마스터'];
+var GS_MODEL_TAIL_LATIN = ['PREMIER', 'SPORTS', 'SPORT', 'LONG', 'PLUS', 'NEO', 'XDRIVE', '4MATIC', 'TFSI', 'QUATTRO',
+  'LIMITED', 'NOBLESSE', 'SIGNATURE', 'PRESTIGE', 'EDITION', 'LINE'];
 
 /* 차명 앞에 붙는 브랜드·시리즈 수식어 (앱과 같은 표)
    더 뉴 QM6 · 디 올 뉴 그랜저 · The New QM6 · ALLNEW SORENTO · 르노코리아 더뉴QM6 2.0 → QM6 · 그랜저
    대소문자·띄어쓰기와 상관없이 걷어 낸다. */
-var GS_MODEL_BRAND_KO = ['르노코리아', '르노삼성', '한국지엠', 'KG모빌리티', '현대자동차', '기아자동차', '제네시스', '쉐보레', '르노', '현대', '기아', '쌍용'];
-var GS_MODEL_BRAND_EN = ['RENAULTKOREA', 'KGMOBILITY', 'HYUNDAI', 'GENESIS', 'CHEVROLET', 'RENAULT', 'SSANGYONG', 'KIA'];
-var GS_MODEL_SERIES_KO = ['디올뉴', '더올뉴', '디뉴', '올뉴', '더뉴', '신그랜드', '그랜드', '신형', '뉴'];
+var GS_MODEL_BRAND_KO = ['르노코리아', '케이지모빌리티', '르노삼성', '한국지엠', 'KG모빌리티', '현대자동차', '기아자동차', '제네시스', '쉐보레', '르노', '현대', '기아', '쌍용'];
+var GS_MODEL_BRAND_EN = ['RENAULTKOREA', 'KGMOBILITY', 'HYUNDAI', 'GENESIS', 'CHEVROLET', 'RENAULT', 'SSANGYONG', 'KIA', 'KGM'];
+var GS_MODEL_SERIES_KO = ['디올뉴', '더올뉴', '디뉴', '더넥스트', '올뉴', '더뉴', '신그랜드', '그랜드', '신형', '넥스트', '뉴', '더'];
 var GS_MODEL_SERIES_EN = ['THEALLNEW', 'ALLNEW', 'THENEW', 'NEW'];
+
+/* 수입차 브랜드 — 긴 차명은 브랜드 이름만 (앱과 같은 표) */
+var GS_MODEL_IMPORT_BRAND = [
+  ['메르세데스벤츠', '벤츠'], ['메르세데스-벤츠', '벤츠'], ['메르세데스', '벤츠'],
+  ['MERCEDESBENZ', '벤츠'], ['MERCEDES-BENZ', '벤츠'], ['MERCEDES', '벤츠'], ['BENZ', '벤츠'],
+  ['랜드로버', '랜드로버'], ['LANDROVER', '랜드로버'], ['LAND-ROVER', '랜드로버'],
+  ['레인지로버', '레인지'], ['RANGEROVER', '레인지'], ['RANGE-ROVER', '레인지'],
+  ['람보르기니', '람보'], ['LAMBORGHINI', '람보'],
+  ['마세라티', '마세라티'], ['MASERATI', '마세라티'],
+  ['폭스바겐', '폭스바겐'], ['폴크스바겐', '폭스바겐'], ['VOLKSWAGEN', '폭스바겐'], ['VW', '폭스바겐'],
+  ['크라이슬러', '크라이'], ['CHRYSLER', '크라이'],
+  ['캐딜락', '캐딜락'], ['CADILLAC', '캐딜락'],
+  ['재규어', '재규어'], ['JAGUAR', '재규어'],
+  ['포르쉐', '포르쉐'], ['PORSCHE', '포르쉐'],
+  ['페라리', '페라리'], ['FERRARI', '페라리'],
+  ['테슬라', '테슬라'], ['TESLA', '테슬라'],
+  ['렉서스', '렉서스'], ['LEXUS', '렉서스'],
+  ['토요타', '토요타'], ['도요타', '토요타'], ['TOYOTA', '토요타'],
+  ['아우디', '아우디'], ['AUDI', '아우디'],
+  ['폴스타', '폴스타'], ['POLESTAR', '폴스타'],
+  ['인피니티', '인피니티'], ['INFINITI', '인피니티'],
+  ['시트로엥', '시트로'], ['CITROEN', '시트로'],
+  ['애스턴마틴', '애스턴'], ['ASTONMARTIN', '애스턴'],
+  ['롤스로이스', '롤스'], ['ROLLSROYCE', '롤스'],
+  ['알파로메오', '알파'], ['ALFAROMEO', '알파'],
+  ['비야디', 'BYD'], ['BYD', 'BYD'],
+  ['지프', '지프'], ['JEEP', '지프'],
+  ['볼보', '볼보'], ['VOLVO', '볼보'],
+  ['링컨', '링컨'], ['LINCOLN', '링컨'],
+  ['혼다', '혼다'], ['HONDA', '혼다'],
+  ['닛산', '닛산'], ['NISSAN', '닛산'],
+  ['포드', '포드'], ['FORD', '포드'],
+  ['푸조', '푸조'], ['PEUGEOT', '푸조'],
+  ['미니', '미니'], ['MINI', '미니'],
+  ['벤틀리', '벤틀리'], ['BENTLEY', '벤틀리'],
+  ['맥라렌', '맥라렌'], ['MCLAREN', '맥라렌'],
+  ['로터스', '로터스'], ['LOTUS', '로터스'],
+  ['닷지', '닷지'], ['DODGE', '닷지'],
+  ['피아트', '피아트'], ['FIAT', '피아트'],
+  ['허머', '허머'], ['HUMMER', '허머'],
+  ['비엠더블유', 'BMW'], ['BMW', 'BMW']
+].sort(function (a, b) { return b[0].length - a[0].length; });
+
+/* 영문 차명 → 한글 차명 (앱과 같은 표) */
+var GS_MODEL_LATIN_KO = [
+  ['TRAILBLAZER', '트레일'], ['SPORTAGE', '스포티지'], ['SORENTO', '쏘렌토'],
+  ['CARNIVAL', '카니발'], ['STAREX', '스타렉스'], ['SANTAFE', '싼타페'], ['SANTA-FE', '싼타페'],
+  ['GRANDEUR', '그랜저'], ['AVANTE', '아반떼'], ['ELANTRA', '아반떼'], ['SONATA', '쏘나타'],
+  ['PALISADE', '팰리'], ['SELTOS', '셀토스'], ['REXTON', '렉스턴'], ['KORANDO', '코란도'],
+  ['TIVOLI', '티볼리'], ['MORNING', '모닝'], ['PORTER', '포터'], ['BONGO', '봉고'],
+  ['STINGER', '스팅어'], ['MOHAVE', '모하비'], ['TUCSON', '투싼'], ['KONA', '코나'],
+  ['CASPER', '캐스퍼'], ['TORRES', '토레스'], ['ACTYON', '액티언'], ['IONIQ', '아이오닉'],
+  ['NEXO', '넥쏘'], ['VENUE', '베뉴'], ['ACCENT', '엑센트'], ['TRAX', '트랙스'],
+  ['MALIBU', '말리부'], ['IMPALA', '임팔라'], ['SPARK', '스파크'], ['DAMAS', '다마스'],
+  ['LABO', '라보'], ['MAXCRUZ', '맥스'], ['COLEOS', '콜레오스'], ['QM6', 'QM6']
+];
+
+/* 어떤 차명이든 4글자를 넘지 않게 */
+function gsCapModel_(v) {
+  var t = String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
+  return t.length > 4 ? t.slice(0, 4) : t;
+}
+
+/* 차명이 수입차 브랜드로 시작하면 그 브랜드만 */
+function gsImportBrand_(flat) {
+  var up = String(flat == null ? '' : flat).toUpperCase();
+  if (!up) return '';
+  for (var i = 0; i < GS_MODEL_IMPORT_BRAND.length; i++) {
+    if (up.indexOf(String(GS_MODEL_IMPORT_BRAND[i][0]).toUpperCase()) === 0) return GS_MODEL_IMPORT_BRAND[i][1];
+  }
+  return '';
+}
+
+function gsLatinLookup_(out) {
+  var up = String(out == null ? '' : out).toUpperCase();
+  for (var i = 0; i < GS_MODEL_LATIN_KO.length; i++) {
+    if (GS_MODEL_LATIN_KO[i][0] === up) return GS_MODEL_LATIN_KO[i][1];
+  }
+  return '';
+}
+
+/* 5자 이상 긴 차명인지 (앱 isLongModel 과 같다) */
+function gsIsLongModel_(model) {
+  return String(model == null ? '' : model).replace(/\s+/g, ' ').trim().length > 4;
+}
 
 function gsPad2_(n) { return (n < 10 ? '0' : '') + n; }
 
@@ -1304,12 +1415,18 @@ function gsShortModel_(raw) {
   if (!s) return '';
   var flat = s.replace(/\s+/g, '');
   var i;
+  flat = flat.replace(/^[eE]-/, '');   /* e-마이티 → 마이티 */
   var mapped = gsShortLookup_(flat);
-  if (mapped) return mapped;
+  if (mapped) return gsCapModel_(mapped);
+  /* 수입차 브랜드 (지프 체로키 → 지프 · BMW X5 XDRIVE → BMW) */
+  var brand = gsImportBrand_(flat);
+  if (brand) return brand;
   var out = gsStripModelPrefix_(flat);
-  if (!out) return flat;
+  if (!out) return gsCapModel_(flat);
   mapped = gsShortLookup_(out);
-  if (mapped) return mapped;
+  if (mapped) return gsCapModel_(mapped);
+  brand = gsImportBrand_(out);
+  if (brand) return brand;
   var changed = true;
   while (changed) {
     changed = false;
@@ -1329,9 +1446,15 @@ function gsShortModel_(raw) {
   out = out.replace(/^([가-힣]{2,})\d+(?:세대|인승)$/, '$1');
   out = out.replace(/^([가-힣]{2,})[A-Za-z]{1,3}\d{0,3}$/, '$1');
   out = out.replace(/^([가-힣]{2,})\d+$/, '$1');
-  /* qm6 · sorento 처럼 소문자로 들어온 영문 차명은 대문자로 (QM6 · SORENTO) */
-  if (/[A-Za-z]/.test(out) && !/[가-힣]/.test(out)) out = out.toUpperCase();
-  return out.length >= 2 ? out : flat;
+  out = out.replace(/^[A-Za-z]{1,4}\d{0,3}(?=[가-힣]{2,})/, '');   /* YF쏘나타 → 쏘나타 */
+  out = out.replace(/^([A-Z]+\d+)[A-Z]{1,3}$/, '$1');                /* QM3SE → QM3 */
+  /* 영문 차명은 한글 차명으로 (SORENTO → 쏘렌토) — 4글자를 넘지 않게 */
+  if (/[A-Za-z]/.test(out) && !/[가-힣]/.test(out)) {
+    var ko = gsLatinLookup_(out);
+    if (ko) return ko;
+    out = out.toUpperCase();
+  }
+  return gsCapModel_(out.length >= 2 ? out : flat);
 }
 
 /* 요청내용 → 조치 한 개 (앱과 같은 단일 선택 규칙) */
@@ -1734,6 +1857,49 @@ function applyScreenText_(raw) {
   var res = applyChanges_({ rows: rows });
   res.saved = saved;
   return res;
+}
+
+/* ── 기존 시트의 5자 이상 긴 차명을 4자 이하로 정리 (doPost action 'fixmodels') ──
+   차종 칸만 고친다. dryRun 이면 무엇이 바뀔지만 돌려준다. */
+function fixModels_(dryRun) {
+  var ss = ss_();
+  var sheets = dataSheets_(ss);
+  var col = HEADERS.indexOf('차종') + 1;
+  if (col < 1) throw new Error('차종 칸을 찾지 못했습니다');
+  var checked = 0, fixed = 0, samples = [], byTab = {};
+  for (var i = 0; i < sheets.length; i++) {
+    var sh = sheets[i];
+    var last = sh.getLastRow();
+    if (last < 2) continue;
+    var rng = sh.getRange(2, col, last - 1, 1);
+    var vals = rng.getValues();
+    var out = [];
+    var tabFixed = 0;
+    for (var r = 0; r < vals.length; r++) {
+      var cur = String(vals[r][0] == null ? '' : vals[r][0]).trim();
+      checked++;
+      var to = cur;
+      if (gsIsLongModel_(cur)) {
+        var short = gsShortModel_(cur);
+        if (short) to = short;
+      }
+      if (to !== cur) {
+        if (samples.length < 12) samples.push({ tab: sh.getName(), from: cur, to: to });
+        tabFixed++;
+      }
+      out.push([to]);
+    }
+    if (tabFixed) {
+      fixed += tabFixed;
+      byTab[sh.getName()] = tabFixed;
+      if (!dryRun) {
+        rng.setNumberFormat('@');
+        rng.setValues(out);
+      }
+    }
+  }
+  return { ok: true, action: 'fixmodels', dryRun: !!dryRun, checked: checked, fixed: fixed,
+    byTab: byTab, samples: samples, tabs: dataSheetNames_(ss) };
 }
 
 function checkToken_(given) {
@@ -2208,7 +2374,10 @@ var ChuldoCore = (function () {
 
   /* 차종에서 빼는 연료·트림 낱말 */
   var TRIM_WORDS = ['TGDI', 'GDI', 'CRDI', 'TDI', 'MPI', 'CVVT', 'LPi', 'LPI', 'LPE', 'LPG', 'HEV', 'PHEV', 'EV',
-    '디젤', '가솔린', '휘발유', '전기', '하이브리드', '터보', '터보차저', '오토', '자동', '수동', 'AWD', '2WD', '4WD', 'T'];
+    '디젤', '가솔린', '휘발유', '전기', '하이브리드', '터보', '터보차저', '오토', '자동', '수동', 'AWD', '2WD', '4WD', 'T',
+    /* 수입차 트림·구동 방식·등급 이름 — 차명이 아니라서 뗀다 (벤츠 E300 4MATIC → 벤츠) */
+    'XDRIVE', '4MATIC', 'TFSI', 'QUATTRO', 'LIMITED', 'NOBLESSE', 'SIGNATURE', 'PRESTIGE', 'PREMIUM',
+    'INSPIRATION', 'EXCLUSIVE', 'CALIGRAPHY', '일렉트릭', '플러그인', '세단', '트럭', '냉동', '냉동탑', '탑차', '윙바디', '쿠페'];
 
   function cleanText(t) {
     return String(t == null ? '' : t)
@@ -2264,11 +2433,12 @@ var ChuldoCore = (function () {
 
   /* ── 차종 축약 ──
      인쇄 표의 차종 칸을 좁게 쓰기 위해 긴 차명만 짧게 줄인다.
-     예) 베라크루즈 → 베라 · 팰리세이드 → 팰리 · 트레일블레이저 → 트블
+     예) 베라크루즈 → 베라 · 팰리세이드 → 팰리 · 그랜드스타렉스 → 스타렉스 · 지프 체로키 → 지프
+     어떤 이름이 들어와도 4글자를 넘지 않는다.
      이미 짧은 이름(아반떼 · 모하비 · 올란도 · 그랜저 · 스타리아 · 스포티지 · 쏘렌토 ·
      G80 · EV6 · K5 · SM3 · QM6 · 중형 …)은 그대로 둔다. */
   var MODEL_SHORT = [
-    ['트레일블레이저', '트블'],
+    ['트레일블레이저', '트레일'],
     ['렉스턴스포츠칸', '렉스턴'], ['렉스턴스포츠', '렉스턴'],
     ['코란도투리스모', '코란도'], ['코란도스포츠', '코란도'],
     ['카니발하이리무진', '카니발'], ['그랜드카니발', '카니발'], ['GRANDCARNIVAL', 'CARNIVAL'],
@@ -2276,21 +2446,120 @@ var ChuldoCore = (function () {
     ['싼타페더프라임', '싼타페'], ['스포티지더볼드', '스포티지'], ['모하비더마스터', '모하비'],
     ['티볼리에어', '티볼리'], ['맥스크루즈', '맥스'],
     ['베라크루즈', '베라'], ['팰리세이드', '팰리'], ['펠리세이드', '팰리'], ['펠리', '팰리'],
-    ['포터2', '포터'], ['봉고3', '봉고']
+    ['포터2', '포터'], ['봉고3', '봉고'],
+    /* 세대·코드가 붙은 이름 (숫자·영문을 떼기 전에 정확히 잡는다) — 숫자가 차명의 일부인 것 포함 */
+    ['코란도C', '코란도'], ['코란도스포츠', '코란도'], ['코란도투리스모', '코란도'],
+    ['G4렉스턴', '렉스턴'], ['렉스턴스포츠', '렉스턴'], ['렉스턴스포츠칸', '렉스턴'],
+    ['아이오닉5', '아이오닉'], ['아이오닉6', '아이오닉'], ['아이오닉일렉트릭', '아이오닉'],
+    ['코나일렉트릭', '코나'], ['넥스트스파크', '스파크'], ['더뉴스파크', '스파크'],
+    ['트랙스크로스오버', '트랙스'], ['스포티지하이브리드', '스포티지'], ['싼타페하이브리드', '싼타페'],
+    ['모델3', '모델3'], ['모델Y', '모델Y'], ['모델S', '모델S'], ['모델X', '모델X'],
+    ['한국쓰리축', '쓰리축']
   ];
 
   /* 이름 끝에 붙는 트림 낱말 — 떼어 낸다 (스타렉스리무진 → 스타렉스) */
   var MODEL_TAIL_WORDS = ['하이리무진', '투리스모', '스포츠칸', '더마스터', '더볼드', '더프라임',
-    '프리미어', '롱레인지', '초장축', '뉴라이즈', '리무진', '스포츠', '장축', '단축', '에어', '크루즈', '카고', '세대', '인승'];
-  var MODEL_TAIL_LATIN = ['PREMIER', 'SPORTS', 'SPORT', 'LONG', 'PLUS', 'NEO'];
+    '프리미어', '롱레인지', '초장축', '뉴라이즈', '리무진', '스포츠', '장축', '단축', '에어', '크루즈', '카고', '세대', '인승',
+    /* 등급·트림·차종 이름 — 끝에 붙어 있으면 뗀다 (그랜저 시그니처 → 그랜저, 포터 냉동 → 포터) */
+    '리미티드', '노블레스', '시그니처', '프레스티지', '인스퍼레이션', '익스클루시브', '캘리그래피', '에디션',
+    '일렉트릭', '플러그인', '쿠페', '세단', '트럭', '냉동', '윙바디', '마스터'];
+  var MODEL_TAIL_LATIN = ['PREMIER', 'SPORTS', 'SPORT', 'LONG', 'PLUS', 'NEO', 'XDRIVE', '4MATIC', 'TFSI', 'QUATTRO',
+    'LIMITED', 'NOBLESSE', 'SIGNATURE', 'PRESTIGE', 'EDITION', 'LINE'];
 
   /* 차명 앞에 붙는 브랜드·시리즈 수식어 — 인쇄 차종 칸을 좁게 쓰려고 떼어 낸다.
      더 뉴 QM6 · 디 올 뉴 그랜저 · The New QM6 · ALLNEW SORENTO · 르노코리아 더뉴QM6 2.0 → QM6 · 그랜저
      대소문자·띄어쓰기와 상관없이(더뉴QM6 = 더 뉴 QM6 = thenew qm6) 걷어 낸다. */
-  var MODEL_BRAND_KO = ['르노코리아', '르노삼성', '한국지엠', 'KG모빌리티', '현대자동차', '기아자동차', '제네시스', '쉐보레', '르노', '현대', '기아', '쌍용'];
-  var MODEL_BRAND_EN = ['RENAULTKOREA', 'KGMOBILITY', 'HYUNDAI', 'GENESIS', 'CHEVROLET', 'RENAULT', 'SSANGYONG', 'KIA'];
-  var MODEL_SERIES_KO = ['디올뉴', '더올뉴', '디뉴', '올뉴', '더뉴', '신그랜드', '그랜드', '신형', '뉴'];
+  var MODEL_BRAND_KO = ['르노코리아', '케이지모빌리티', '르노삼성', '한국지엠', 'KG모빌리티', '현대자동차', '기아자동차', '제네시스', '쉐보레', '르노', '현대', '기아', '쌍용'];
+  var MODEL_BRAND_EN = ['RENAULTKOREA', 'KGMOBILITY', 'HYUNDAI', 'GENESIS', 'CHEVROLET', 'RENAULT', 'SSANGYONG', 'KIA', 'KGM'];
+  var MODEL_SERIES_KO = ['디올뉴', '더올뉴', '디뉴', '더넥스트', '올뉴', '더뉴', '신그랜드', '그랜드', '신형', '넥스트', '뉴', '더'];
   var MODEL_SERIES_EN = ['THEALLNEW', 'ALLNEW', 'THENEW', 'NEW'];
+
+  /* ── 수입차 브랜드 ──
+     긴 차명은 브랜드 이름만 남긴다 (지프 체로키 리미티드 → 지프 · BMW X5 XDRIVE → BMW ·
+     벤츠 E300 4MATIC → 벤츠). 브랜드 이름도 4글자를 넘지 않게 적었다. 긴 이름이 앞서 걸리게 한다. */
+  var MODEL_IMPORT_BRAND = [
+    ['메르세데스벤츠', '벤츠'], ['메르세데스-벤츠', '벤츠'], ['메르세데스', '벤츠'],
+    ['MERCEDESBENZ', '벤츠'], ['MERCEDES-BENZ', '벤츠'], ['MERCEDES', '벤츠'], ['BENZ', '벤츠'],
+    ['랜드로버', '랜드로버'], ['LANDROVER', '랜드로버'], ['LAND-ROVER', '랜드로버'],
+    ['레인지로버', '레인지'], ['RANGEROVER', '레인지'], ['RANGE-ROVER', '레인지'],
+    ['람보르기니', '람보'], ['LAMBORGHINI', '람보'],
+    ['마세라티', '마세라티'], ['MASERATI', '마세라티'],
+    ['폭스바겐', '폭스바겐'], ['폴크스바겐', '폭스바겐'], ['VOLKSWAGEN', '폭스바겐'], ['VW', '폭스바겐'],
+    ['크라이슬러', '크라이'], ['CHRYSLER', '크라이'],
+    ['캐딜락', '캐딜락'], ['CADILLAC', '캐딜락'],
+    ['재규어', '재규어'], ['JAGUAR', '재규어'],
+    ['포르쉐', '포르쉐'], ['PORSCHE', '포르쉐'],
+    ['페라리', '페라리'], ['FERRARI', '페라리'],
+    ['테슬라', '테슬라'], ['TESLA', '테슬라'],
+    ['렉서스', '렉서스'], ['LEXUS', '렉서스'],
+    ['토요타', '토요타'], ['도요타', '토요타'], ['TOYOTA', '토요타'],
+    ['아우디', '아우디'], ['AUDI', '아우디'],
+    ['폴스타', '폴스타'], ['POLESTAR', '폴스타'],
+    ['인피니티', '인피니티'], ['INFINITI', '인피니티'],
+    ['시트로엥', '시트로'], ['CITROEN', '시트로'],
+    ['애스턴마틴', '애스턴'], ['ASTONMARTIN', '애스턴'],
+    ['롤스로이스', '롤스'], ['ROLLSROYCE', '롤스'],
+    ['알파로메오', '알파'], ['ALFAROMEO', '알파'],
+    ['비야디', 'BYD'], ['BYD', 'BYD'],
+    ['지프', '지프'], ['JEEP', '지프'],
+    ['볼보', '볼보'], ['VOLVO', '볼보'],
+    ['링컨', '링컨'], ['LINCOLN', '링컨'],
+    ['혼다', '혼다'], ['HONDA', '혼다'],
+    ['닛산', '닛산'], ['NISSAN', '닛산'],
+    ['포드', '포드'], ['FORD', '포드'],
+    ['푸조', '푸조'], ['PEUGEOT', '푸조'],
+    ['미니', '미니'], ['MINI', '미니'],
+    ['벤틀리', '벤틀리'], ['BENTLEY', '벤틀리'],
+    ['맥라렌', '맥라렌'], ['MCLAREN', '맥라렌'],
+    ['로터스', '로터스'], ['LOTUS', '로터스'],
+    ['닷지', '닷지'], ['DODGE', '닷지'],
+    ['피아트', '피아트'], ['FIAT', '피아트'],
+    ['허머', '허머'], ['HUMMER', '허머'],
+    ['비엠더블유', 'BMW'], ['BMW', 'BMW']
+  ].sort(function (a, b) { return b[0].length - a[0].length; });
+
+  /* 영문 차명 → 한글 (4글자 안쪽) — SORENTO → 쏘렌토 */
+  var MODEL_LATIN_KO = [
+    ['TRAILBLAZER', '트레일'], ['SPORTAGE', '스포티지'], ['SORENTO', '쏘렌토'],
+    ['CARNIVAL', '카니발'], ['STAREX', '스타렉스'], ['SANTAFE', '싼타페'], ['SANTA-FE', '싼타페'],
+    ['GRANDEUR', '그랜저'], ['AVANTE', '아반떼'], ['ELANTRA', '아반떼'], ['SONATA', '쏘나타'],
+    ['PALISADE', '팰리'], ['SELTOS', '셀토스'], ['REXTON', '렉스턴'], ['KORANDO', '코란도'],
+    ['TIVOLI', '티볼리'], ['MORNING', '모닝'], ['PORTER', '포터'], ['BONGO', '봉고'],
+    ['STINGER', '스팅어'], ['MOHAVE', '모하비'], ['TUCSON', '투싼'], ['KONA', '코나'],
+    ['CASPER', '캐스퍼'], ['TORRES', '토레스'], ['ACTYON', '액티언'], ['IONIQ', '아이오닉'],
+    ['NEXO', '넥쏘'], ['VENUE', '베뉴'], ['ACCENT', '엑센트'], ['TRAX', '트랙스'],
+    ['MALIBU', '말리부'], ['IMPALA', '임팔라'], ['SPARK', '스파크'], ['DAMAS', '다마스'],
+    ['LABO', '라보'], ['MAXCRUZ', '맥스'], ['COLEOS', '콜레오스'], ['QM6', 'QM6']
+  ];
+
+  /* 어떤 차명이든 4글자를 넘지 않게 — 인쇄·시트의 차종 칸은 4글자까지 */
+  function capModel_(v) {
+    var t = String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
+    return t.length > 4 ? t.slice(0, 4) : t;
+  }
+
+  /* 차명이 수입차 브랜드로 시작하면 그 브랜드만 (지프 체로키 → 지프) */
+  function importBrand_(flat) {
+    var up = String(flat == null ? '' : flat).toUpperCase();
+    if (!up) return '';
+    for (var i = 0; i < MODEL_IMPORT_BRAND.length; i++) {
+      if (up.indexOf(String(MODEL_IMPORT_BRAND[i][0]).toUpperCase()) === 0) return MODEL_IMPORT_BRAND[i][1];
+    }
+    return '';
+  }
+
+  function latinLookup_(out) {
+    var up = String(out == null ? '' : out).toUpperCase();
+    for (var i = 0; i < MODEL_LATIN_KO.length; i++) {
+      if (MODEL_LATIN_KO[i][0] === up) return MODEL_LATIN_KO[i][1];
+    }
+    return '';
+  }
+
+  /* 5자 이상 긴 차명인지 — 목록·통계에서 긴 차명만 골라낼 때 쓴다 */
+  function isLongModel(model) {
+    return String(model == null ? '' : model).replace(/\s+/g, ' ').trim().length > 4;
+  }
 
   function shortLookup_(flat) {
     var up = String(flat == null ? '' : flat).toUpperCase();
@@ -2335,15 +2604,22 @@ var ChuldoCore = (function () {
     if (!s) return '';
     var flat = s.replace(/\s+/g, '');       /* 띄어 쓴 이름도 같이 본다 (그랜드 스타렉스) */
     var i;
+    /* 0) e-마이티 같은 전기차 접두 e- 는 차명이 아니라서 뗀다 */
+    flat = flat.replace(/^[eE]-/, '');
     /* 1) 정해 둔 축약 */
     var mapped = shortLookup_(flat);
-    if (mapped) return mapped;
+    if (mapped) return capModel_(mapped);
+    /* 2) 수입차 브랜드로 시작하면 브랜드만 (지프 체로키 리미티드 → 지프 · BMW X5 XDRIVE → BMW) */
+    var brand = importBrand_(flat);
+    if (brand) return brand;
     var out = flat;
-    /* 2) 브랜드·시리즈 수식어 떼기 (그랜드스타렉스 → 스타렉스, 올뉴쏘렌토 → 쏘렌토, 더뉴QM6 → QM6) */
+    /* 3) 브랜드·시리즈 수식어 떼기 (그랜드스타렉스 → 스타렉스, 올뉴쏘렌토 → 쏘렌토, 더뉴QM6 → QM6) */
     out = stripModelPrefix_(out);
-    if (!out) return flat;
+    if (!out) return capModel_(flat);
     mapped = shortLookup_(out);
-    if (mapped) return mapped;
+    if (mapped) return capModel_(mapped);
+    brand = importBrand_(out);
+    if (brand) return brand;
     /* 3) 끝에 붙은 트림 낱말·로마숫자 떼기 */
     var changed = true;
     while (changed) {
@@ -2374,9 +2650,17 @@ var ChuldoCore = (function () {
     out = out.replace(/^([\uAC00-\uD7A3]{2,})\d+(?:세대|인승)$/, '$1');
     out = out.replace(/^([\uAC00-\uD7A3]{2,})[A-Za-z]{1,3}\d{0,3}$/, '$1');
     out = out.replace(/^([\uAC00-\uD7A3]{2,})\d+$/, '$1');
-    /* qm6 · sorento 처럼 소문자로 들어온 영문 차명은 대문자로 (QM6 · SORENTO) */
-    if (/[A-Za-z]/.test(out) && !/[\uAC00-\uD7A3]/.test(out)) out = out.toUpperCase();
-    return out.length >= 2 ? out : flat;
+    /* 이름 앞에 붙은 세대 코드 떼기 — YF쏘나타 → 쏘나타 */
+    out = out.replace(/^[A-Za-z]{1,4}\d{0,3}(?=[\uAC00-\uD7A3]{2,})/, '');
+    /* 영문+숫자 이름 뒤에 영문이 더 붙으면 떼기 — QM3SE → QM3 */
+    out = out.replace(/^([A-Z]+\d+)[A-Z]{1,3}$/, '$1');
+    /* 5) 영문 차명은 한글 차명으로 (SORENTO → 쏘렌토) — 4글자를 넘지 않게 */
+    if (/[A-Za-z]/.test(out) && !/[\uAC00-\uD7A3]/.test(out)) {
+      var ko = latinLookup_(out);
+      if (ko) return ko;
+      out = out.toUpperCase();   /* qm6 · sorento 처럼 소문자로 들어온 영문 차명은 대문자로 */
+    }
+    return capModel_(out.length >= 2 ? out : flat);
   }
 
   function mapActions(text) {
@@ -4030,6 +4314,7 @@ var ChuldoCore = (function () {
     cleanText: cleanText,
     normalizeModel: normalizeModel,
     shortModel: shortModel,
+    isLongModel: isLongModel,
     mapActions: mapActions,
     detectAccident: detectAccident,
     detectJungTasu: detectJungTasu,
@@ -4144,7 +4429,7 @@ var ChuldoCore = (function () {
   var editId = null;
   var parsedTime = { date: '', time: '' };   /* 붙여넣기·화면 글자에서 읽은 접수 시각(HH:MM) */
   var BLOCKED = { keys: [] };   /* 🚫 삭제(취소)해서 다시 담지 않을 건 — chuldo_deleted_keys_v1 */
-  var ui = { tab: 'input', listFilter: '', printIns: '현대', listOrder: 'desc', listDay: '' };
+  var ui = { tab: 'input', listFilter: '', printIns: '현대', listOrder: 'desc', listDay: '', listLong: false };
 
   /* ── 날짜 도우미 ── */
   function pad(n) { return (n < 10 ? '0' : '') + n; }
@@ -5660,6 +5945,55 @@ var ChuldoCore = (function () {
   }
 
   /* ── 목록 ── */
+  /* ✂️ 차명 줄 — 4자를 넘는 긴 차명이 몇 건인지, 정리 버튼을 보일지 */
+  function renderLongBar(longMode, longMonth, longAll) {
+    var n = $('lLongN'); if (n) n.textContent = String(longMonth.length);
+    var btn = $('btnModelFix'); if (btn) btn.hidden = !(longMode && longMonth.length);
+    var info = $('lLongInfo'); if (!info) return;
+    info.hidden = !longMode;
+    if (!longMode) return;
+    var all = longAll.length;
+    if (!longMonth.length) {
+      info.innerHTML = '이 달에는 4자를 넘는 차명이 없습니다.' +
+        (all ? ' 다른 달 기록에 <b>' + all + '건</b> 있습니다.' : '');
+      return;
+    }
+    info.innerHTML = '이 달 긴 차명 <b>' + longMonth.length + '건</b>' +
+      (all > longMonth.length ? ' · 앱 전체(지난달 포함) <b>' + all + '건</b>' : '') + ' — 빨간 글씨가 원래 적힌 차명, 초록은 바뀔 차명입니다.<br>' +
+      '✂️ <b>4자로 정리</b>를 누르면 바뀔 이름을 먼저 보여 준 뒤 앱에 있는 긴 차명을 모두 바꾸고 구글 시트에도 보냅니다. 한 건만 고치려면 그 건의 <b>수정</b>을 누르세요.';
+  }
+
+  /* ✂️ 긴 차명(5자 이상)을 4자 이하로 한 번에 정리 — 바뀔 이름을 먼저 보여 주고 확인받는다 */
+  function onFixLongModels() {
+    var longs = DATA.records.filter(function (r) { return C.isLongModel(r.model); });
+    if (!longs.length) { toast('4자를 넘는 차명이 없습니다'); return; }
+    var seen = {}, pairs = [], changed = 0;
+    longs.forEach(function (r) {
+      var from = String(r.model || '').replace(/\s+/g, ' ').trim();
+      var to = C.normalizeModel(from);
+      var k = from + '|' + to;
+      if (!seen[k]) { seen[k] = 0; pairs.push([from, to]); }
+      seen[k]++;
+      if (to && to !== from) changed++;
+    });
+    var lines = pairs.slice(0, 8).map(function (p) { return '· ' + p[0] + ' → ' + p[1]; }).join('\n');
+    if (pairs.length > 8) lines += '\n… 외 ' + (pairs.length - 8) + '가지';
+    if (!changed) { toast('바꿀 차명이 없습니다'); return; }
+    if (!confirm('긴 차명 ' + changed + '건을 이렇게 바꿉니다.\n\n' + lines +
+      '\n\n바뀐 차명은 구글 시트에도 그대로 반영됩니다.')) return;
+    var n = 0;
+    longs.forEach(function (r) {
+      var to = C.normalizeModel(r.model);
+      if (!to || to === String(r.model || '')) return;
+      r.model = to;
+      recordChanged(r);      /* 수정 시각을 찍고 시트로 보낸다 */
+      n++;
+    });
+    if (!n) { toast('바꿀 차명이 없습니다'); return; }
+    saveData(); refreshAll();
+    toast(n + '건 차명을 4자 이하로 정리했습니다');
+  }
+
   function renderList() {
     var month = $('lMonth').value || monthNow();
     var filter = ui.listFilter;
@@ -5670,8 +6004,15 @@ var ChuldoCore = (function () {
     renderDateBar(month, day, monthRecs, filter);
     var shown = day ? monthRecs.filter(function (r) { return r.date === day; }) : monthRecs;
     var st = C.monthStats(shown, month, filter);
-    var recs = shown.filter(function (r) {
-      return !filter || r.ins === filter;
+    /* ✂️ 긴 차명(5자 이상) — 이 달/보험사 기준 몇 건인지, 앱 전체(지난달 포함) 몇 건인지 */
+    var longMode = !!ui.listLong;
+    var monthIns = monthRecs.filter(function (r) { return !filter || r.ins === filter; });
+    var longMonth = monthIns.filter(function (r) { return C.isLongModel(r.model); });
+    var longAll = DATA.records.filter(function (r) { return C.isLongModel(r.model); });
+    renderLongBar(longMode, longMonth, longAll);
+    var pool = longMode ? monthRecs : shown;
+    var recs = pool.filter(function (r) {
+      return (!filter || r.ins === filter) && (!longMode || C.isLongModel(r.model));
     }).sort(function (a, b) {
       /* 날짜는 최근 날이 위, 같은 날짜 안은 인쇄와 같은 순서(과거→나중) */
       if (a.date !== b.date) return a.date < b.date ? 1 : -1;
@@ -5696,10 +6037,12 @@ var ChuldoCore = (function () {
       settleHTML(settle);
 
     if (!recs.length) {
-      $('lList').innerHTML = '<div class="empty-msg">' + (day
-        ? parseInt(day.slice(5, 7), 10) + '월 ' + parseInt(day.slice(8, 10), 10) + '일' +
-          (filter ? ' ' + esc(filter) : '') + ' 기록이 없습니다.<br>위에서 <b>전체</b>를 누르면 이 달 전체를 봅니다.'
-        : '이 달 기록이 없습니다.<br>‘입력’ 탭에서 문자를 붙여넣어 저장해 보세요.') + '</div>';
+      $('lList').innerHTML = '<div class="empty-msg">' + (longMode
+        ? '이 달에는 4자를 넘는 차명이 없습니다.<br>‘전체’를 누르면 이 달 전체를 봅니다.'
+        : (day
+          ? parseInt(day.slice(5, 7), 10) + '월 ' + parseInt(day.slice(8, 10), 10) + '일' +
+            (filter ? ' ' + esc(filter) : '') + ' 기록이 없습니다.<br>위에서 <b>전체</b>를 누르면 이 달 전체를 봅니다.'
+          : '이 달 기록이 없습니다.<br>‘입력’ 탭에서 문자를 붙여넣어 저장해 보세요.')) + '</div>';
     } else {
       var byDate = {};
       recs.forEach(function (r) { (byDate[r.date] = byDate[r.date] || []).push(r); });
@@ -5735,7 +6078,11 @@ var ChuldoCore = (function () {
             '<div class="l1">' +
             '<span class="tag' + (r.ins === 'DB' ? ' db' : '') + '">' + esc(r.ins) + '</span>' +
             '<span class="car">' + esc(r.carNo) + '</span>' +
-            '<span class="md">' + esc(C.normalizeModel(r.model || '')) + '</span>' +
+            '<span class="md"' + (longMode ? ' style="white-space:normal;color:#b42318" title="원래 적힌 차명"' : '') + '>' +
+            esc(longMode ? String(r.model || '').replace(/\s+/g, ' ').trim() : C.normalizeModel(r.model || '')) + '</span>' +
+            (longMode && String(r.model || '').replace(/\s+/g, ' ').trim() !== C.normalizeModel(r.model || '')
+              ? '<span class="md2" style="font-size:12px;color:#0f7b4f;font-weight:800;white-space:nowrap">→ ' +
+                esc(C.normalizeModel(r.model || '')) + '</span>' : '') +
             (r.accident ? '<span class="tag sa" title="사고견인">사고</span>' : '') +
             (r.excluded ? '<span class="tag excl">이관/취소</span>' : '') +
             '</div>' +
@@ -6882,6 +7229,14 @@ var ChuldoCore = (function () {
       Array.prototype.forEach.call($('lFilter').children, function (x) { x.classList.toggle('on', x === b); });
       renderList();
     });
+    /* ✂️ 차명 — 전체 / 긴 차명(5자 이상)만 */
+    $('lModelSeg').addEventListener('click', function (e) {
+      var b = e.target.closest('button'); if (!b) return;
+      ui.listLong = b.getAttribute('data-mf') === 'long';
+      Array.prototype.forEach.call($('lModelSeg').children, function (x) { x.classList.toggle('on', x === b); });
+      renderList();
+    });
+    $('btnModelFix').addEventListener('click', onFixLongModels);
     $('lList').addEventListener('click', function (e) {
       var btn = e.target.closest('button[data-act]'); if (!btn) return;
       var rec = btn.closest('.rec'); if (!rec) return;

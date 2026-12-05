@@ -2,7 +2,7 @@
    · 앱 셸(HTML·manifest·아이콘)만 캐시해서 오프라인에서도 열린다.
    · 화면(index.html)은 네트워크 우선, 브라우저 HTTP 캐시도 건너뛰어 새 버전을 올리면 바로 반영된다.
    · 구글 시트(Apps Script) 호출은 캐시하지 않고 네트워크로만 통과시킨다. */
-var CACHE = 'chuldo-shell-v11';
+var CACHE = 'chuldo-shell-v12';
 var SHELL = [
   './',
   './index.html',
