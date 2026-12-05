@@ -134,6 +134,9 @@ input:focus,textarea:focus{border-color:var(--acc);background:#fff;box-shadow:0 
 .badge{font-size:12.5px;font-weight:700;padding:5px 9px;border-radius:8px;background:#f1f4f9;border:1px solid var(--line);color:#48546a}
 .badge.zero{opacity:.42}
 .badge b{color:var(--acc)}
+/* 사고견인 배지 — 견과 따로, 붉게 */
+.badge.sa{background:#fdeaea;border-color:#f0c0bc;color:#b3261e}
+.badge.sa b{color:#b3261e}
 
 /* ── 💰 예상 정산 ── */
 .settle{margin-top:14px;padding-top:12px;border-top:1px dashed var(--line2)}
@@ -195,7 +198,8 @@ input:focus,textarea:focus{border-color:var(--acc);background:#fff;box-shadow:0 
 .tag{font-size:11.5px;font-weight:800;padding:3px 7px;border-radius:6px;background:var(--acc-soft);color:var(--acc)}
 .tag.db{background:#fdeee7;color:#b5481d}
 .tag.jung{background:#efe9ff;color:#5a34c9}
-.tag.sa{background:#fdeaea;color:#b3261e}
+.tag.sa{background:#fdeaea;color:#b3261e;border:1px solid #f3c6c2}
+.acts-line .sago{color:#b3261e;font-weight:800}
 .tag.excl{background:#fff3e0;color:#a15c00;border:1px solid #f0dcb4}
 .empty-msg{text-align:center;color:var(--muted);padding:26px 10px;font-size:14px}
 
@@ -241,7 +245,7 @@ input:focus,textarea:focus{border-color:var(--acc);background:#fff;box-shadow:0 
 .logtable td.act .mk{position:relative;display:block;height:4.6mm;line-height:4.6mm;font-size:6.6pt;letter-spacing:-.01em;text-align:center}
 .logtable td.act .mk.on::before{content:"";position:absolute;left:-.35mm;right:-.35mm;top:.05mm;bottom:.05mm;border:.55pt solid #000;border-radius:50%}
 /* 사고견인 — 견 칸 왼쪽 위에 작은 사 */
-.logtable td.act .mk .sa{position:absolute;left:.1mm;top:.2mm;font-style:normal;font-size:5.4pt;font-weight:700;line-height:1;background:#fff;padding:.05mm .12mm;z-index:3}
+.logtable td.act .mk .sa{position:absolute;left:.05mm;top:.05mm;font-style:normal;font-size:6pt;font-weight:800;line-height:1;background:#fff;padding:.04mm .1mm;z-index:3}
 .logtable td.act .strike{position:absolute;left:0;right:0;top:50%;height:0;border-top:.55pt solid #000;display:block}
 /* 페이지 맨 아래 합계 줄 */
 .logtable tfoot td{height:7.2mm;border-top:1pt solid #000}
@@ -3682,7 +3686,11 @@ var ChuldoCore = (function () {
       if (r.jungTasu) jungTasu++;
       if (r.jungLock) jungLock++;
       if (r.accident) accident++;
-      (r.acts || []).forEach(function (a) { if (counts[a] != null) counts[a]++; });
+      /* 사고견인은 견 칸에 사 표시가 붙은 한 건 — 견 건수에 섞지 않고 accident 로 따로 센다.
+         (견 1건 + 사고견인 1건이면 counts['견']=1, accident=1, total=2) */
+      applyAccident(r.acts || [], r.accident).forEach(function (a) {
+        if (counts[a] != null && !(r.accident && a === '견')) counts[a]++;
+      });
     });
     return { total: total, counts: counts, jung: jung, jungTasu: jungTasu, jungLock: jungLock, accident: accident, excluded: excluded };
   }
@@ -3700,7 +3708,10 @@ var ChuldoCore = (function () {
       if (r.jungTasu) { jungTasu++; return; }
       if (r.jungLock) { jungLock++; return; }
       if (r.jung) { jung++; return; }
-      (r.acts || []).forEach(function (a) { if (counts[a] != null) counts[a]++; });
+      /* 사고견인은 견 칸의 사 표시가 붙은 한 건 — 인쇄 합계의 견 칸에 견과 함께 더하지 않는다 */
+      applyAccident(r.acts || [], r.accident).forEach(function (a) {
+        if (counts[a] != null && !(r.accident && a === '견')) counts[a]++;
+      });
     });
     return { total: total, jung: jung, jungTasu: jungTasu, jungLock: jungLock, accident: accident, counts: counts };
   }
@@ -6018,7 +6029,13 @@ var ChuldoCore = (function () {
 
     var badges = ACTIONS.map(function (a) {
       var n = st.counts[a] || 0;
-      return '<span class="badge' + (n ? '' : ' zero') + '">' + a + ' <b>' + n + '</b></span>';
+      var html = '<span class="badge' + (n ? '' : ' zero') + '">' + a + ' <b>' + n + '</b></span>';
+      /* 견 바로 뒤에 사고견인 배지를 붉게 따로 — 견 건수와 섞이지 않는다 */
+      if (a === '견') {
+        var na = st.accident || 0;
+        html += '<span class="badge sa' + (na ? '' : ' zero') + '" title="사고견인 — 인쇄할 때 견 칸 왼쪽 위에 작은 사가 붙는 건">사고견인 <b>' + na + '</b></span>';
+      }
+      return html;
     }).join('');
     var settle = C.monthSettle(shown, month, filter, DATA.settings.prices);
 
@@ -6027,9 +6044,8 @@ var ChuldoCore = (function () {
       parseInt(month.slice(5), 10) + '월' +
       (day ? ' ' + parseInt(day.slice(8, 10), 10) + '일' : '') + (filter ? ' · ' + filter : '') + '</span></div>' +
       '<div class="badges">' + badges + '</div>' +
-      (st.jung || st.jungTasu || st.jungLock || st.accident ? '<p class="note">중시동 ' + st.jung + '건' +
-        ' · 중타수 ' + st.jungTasu + '건 · 중잠금 ' + st.jungLock + '건' +
-        (st.accident ? ' · 사고견인(사) ' + st.accident + '건' : '') + '</p>' : '') +
+      (st.jung || st.jungTasu || st.jungLock ? '<p class="note">중시동 ' + st.jung + '건' +
+        ' · 중타수 ' + st.jungTasu + '건 · 중잠금 ' + st.jungLock + '건</p>' : '') +
       (st.excluded ? '<p class="note">🚫 이관/취소 ' + st.excluded + '건 제외 — 위 건수와 인쇄 합계에 들어가지 않았습니다.</p>' : '') +
       settleHTML(settle);
 
@@ -6065,7 +6081,11 @@ var ChuldoCore = (function () {
           var actsTxt = r.jung ? '<span style="color:#5a34c9" title="중형차 시동 완료(배터리 시동)">중시동</span>'
             : (r.jungTasu ? '<span style="color:#5a34c9" title="중형 타이어 작업">중타수</span>'
               : (r.jungLock ? '<span style="color:#5a34c9" title="화물 잠금장치 해제">중잠금</span>'
-                : ((r.acts || []).join(' · ') || '<span style="color:#98a2b3">조치 미선택</span>')));
+                : ((r.acts || []).map(function (a) {
+                  /* 사고견인 건은 견 대신 사고견인(사) 로 — 일반 견인과 한눈에 구분 */
+                  return (r.accident && a === '견')
+                    ? '<b class="sago" title="사고견인 — 인쇄할 때 견 칸에 사 표시">사고견인(사)</b>' : a;
+                }).join(' · ') || '<span style="color:#98a2b3">조치 미선택</span>')));
           html += '<div class="rec' + (r.excluded ? ' off' : '') + '" data-id="' + r.id + '">' +
             '<div class="rmove">' +
             '<button type="button" data-act="up" aria-label="위로 이동" title="위로"' + (ri === 0 ? ' disabled' : '') + '>▲</button>' +
@@ -6080,7 +6100,7 @@ var ChuldoCore = (function () {
             (longMode && String(r.model || '').replace(/\s+/g, ' ').trim() !== C.normalizeModel(r.model || '')
               ? '<span class="md2" style="font-size:12px;color:#0f7b4f;font-weight:800;white-space:nowrap">→ ' +
                 esc(C.normalizeModel(r.model || '')) + '</span>' : '') +
-            (r.accident ? '<span class="tag sa" title="사고견인">사고</span>' : '') +
+            (r.accident ? '<span class="tag sa" title="사고견인 — 견 칸에 사 표시가 붙는 건">🚨 사고견인</span>' : '') +
             (r.excluded ? '<span class="tag excl">이관/취소</span>' : '') +
             '</div>' +
             '<div class="l2"><span class="acts-line">' + actsTxt + '</span>' +
@@ -6145,7 +6165,7 @@ var ChuldoCore = (function () {
     if (t.jung) extra.push('중시동 ' + t.jung);
     if (t.jungTasu) extra.push('중타수 ' + t.jungTasu);
     if (t.jungLock) extra.push('중잠금 ' + t.jungLock);
-    if (t.accident) extra.push('사고 ' + t.accident);
+    if (t.accident) extra.push('사고견인 ' + t.accident);
     var memo = blank ? '' : '총 ' + t.total + '건' + (extra.length ? ' (' + extra.join(', ') + ')' : '');
     return '<tr class="sum-row">' +
       '<td class="sum-label" colspan="3">합계</td>' + cells +
