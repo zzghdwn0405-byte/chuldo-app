@@ -137,6 +137,9 @@ input:focus,textarea:focus{border-color:var(--acc);background:#fff;box-shadow:0 
 /* 사고견인 배지 — 견과 따로, 붉게 */
 .badge.sa{background:#fdeaea;border-color:#f0c0bc;color:#b3261e}
 .badge.sa b{color:#b3261e}
+/* 중시동·중타수·중잠금 배지 — 방·타/수·잠 건수와 따로, 보라 톤 */
+.badge.jung{background:#efe9ff;border-color:#d8cdf7;color:#5a34c9}
+.badge.jung b{color:#5a34c9}
 
 /* ── 💰 예상 정산 ── */
 .settle{margin-top:14px;padding-top:12px;border-top:1px dashed var(--line2)}
@@ -244,8 +247,10 @@ input:focus,textarea:focus{border-color:var(--acc);background:#fff;box-shadow:0 
 .logtable td.act{position:relative;padding:0}
 .logtable td.act .mk{position:relative;display:block;height:4.6mm;line-height:4.6mm;font-size:6.6pt;letter-spacing:-.01em;text-align:center}
 .logtable td.act .mk.on::before{content:"";position:absolute;left:-.35mm;right:-.35mm;top:.05mm;bottom:.05mm;border:.55pt solid #000;border-radius:50%}
-/* 사고견인 — 견 칸 왼쪽 위에 작은 사 (종이에서 한눈에 보이게 8pt) */
-.logtable td.act .mk .sa{position:absolute;left:.1mm;top:.1mm;font-style:normal;font-size:8pt;font-weight:900;line-height:1;background:#fff;padding:.02mm .1mm;z-index:3}
+/* 사고견인 — 견 칸 왼쪽 위에 작은 사 (종이에서 한눈에 보이게 8pt)
+   진한 주황(#d9480f) — 인쇄에서도 색이 빠지지 않게 print-color-adjust: exact */
+.logtable td.act .mk .sa{position:absolute;left:.1mm;top:.1mm;font-style:normal;font-size:8pt;font-weight:900;line-height:1;background:#fff;padding:.02mm .1mm;z-index:3;
+  color:#d9480f;print-color-adjust:exact;-webkit-print-color-adjust:exact}
 /* 사(8pt)가 견을 가리지 않게 — 사고견인 칸에서만 견을 살짝 오른쪽 아래로 비킨다 */
 .logtable td.act .mk.has-sa{padding-left:1.5mm;padding-top:.5mm}
 .logtable td.act .strike{position:absolute;left:0;right:0;top:50%;height:0;border-top:.55pt solid #000;display:block}
@@ -6039,6 +6044,11 @@ var ChuldoCore = (function () {
       }
       return html;
     }).join('');
+    /* 중시동·중타수·중잠금 — 방·타/수·잠과 섞지 않고 각각 따로 */
+    [['중시동', st.jung], ['중타수', st.jungTasu], ['중잠금', st.jungLock]].forEach(function (j) {
+      badges += '<span class="badge jung' + (j[1] ? '' : ' zero') + '" title="' + j[0] +
+        ' — 인쇄할 때 기타(입고지)에 ' + j[0] + ' 로 찍히고 가로줄이 그어지는 건">' + j[0] + ' <b>' + (j[1] || 0) + '</b></span>';
+    });
     var settle = C.monthSettle(shown, month, filter, DATA.settings.prices);
 
     $('lStatsCard').innerHTML =
@@ -6046,8 +6056,6 @@ var ChuldoCore = (function () {
       parseInt(month.slice(5), 10) + '월' +
       (day ? ' ' + parseInt(day.slice(8, 10), 10) + '일' : '') + (filter ? ' · ' + filter : '') + '</span></div>' +
       '<div class="badges">' + badges + '</div>' +
-      (st.jung || st.jungTasu || st.jungLock ? '<p class="note">중시동 ' + st.jung + '건' +
-        ' · 중타수 ' + st.jungTasu + '건 · 중잠금 ' + st.jungLock + '건</p>' : '') +
       (st.excluded ? '<p class="note">🚫 이관/취소 ' + st.excluded + '건 제외 — 위 건수와 인쇄 합계에 들어가지 않았습니다.</p>' : '') +
       settleHTML(settle);
 
@@ -6138,12 +6146,16 @@ var ChuldoCore = (function () {
     }
     var r = row.rec;
     var bare = !!(r.jung || r.jungTasu || r.jungLock);   /* 조치 12칸을 쓰지 않는 건(중시동·중타수·중잠금) */
+    /* 중시동은 방, 중타수는 타/수, 중잠금은 잠 칸 — 가로줄과 함께 동그라미도 찍는다.
+       (건수는 예전처럼 jung·jungTasu·jungLock 으로만 따로 세고 방·타/수·잠 합계에는 넣지 않는다) */
+    var bareKey = r.jung ? '방' : (r.jungTasu ? '타/수' : (r.jungLock ? '잠' : ''));
     var acts = bare ? [] : C.applyAccident(r.acts || [], r.accident);
     var cells = ACTIONS.map(function (l) {
       var on = acts.indexOf(l) >= 0;
       var isSago = on && !!r.accident && l === '견';
+      var bareOn = bare && l === bareKey;
       return '<td class="act">' + (bare ? '<i class="strike"></i>' : '') +
-        '<span class="mk' + (on ? ' on' : '') + (isSago ? ' has-sa' : '') + '">' +
+        '<span class="mk' + (on || bareOn ? ' on' : '') + (isSago ? ' has-sa' : '') + '">' +
         (isSago ? '<i class="sa">사</i>' : '') + l + '</span></td>';
     }).join('');
     var memo = (r.jung ? '중시동' : (r.jungTasu ? '중타수' : (r.jungLock ? '중잠금' : ''))) +
