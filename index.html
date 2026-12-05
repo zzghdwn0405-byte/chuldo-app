@@ -244,8 +244,10 @@ input:focus,textarea:focus{border-color:var(--acc);background:#fff;box-shadow:0 
 .logtable td.act{position:relative;padding:0}
 .logtable td.act .mk{position:relative;display:block;height:4.6mm;line-height:4.6mm;font-size:6.6pt;letter-spacing:-.01em;text-align:center}
 .logtable td.act .mk.on::before{content:"";position:absolute;left:-.35mm;right:-.35mm;top:.05mm;bottom:.05mm;border:.55pt solid #000;border-radius:50%}
-/* 사고견인 — 견 칸 왼쪽 위에 작은 사 */
-.logtable td.act .mk .sa{position:absolute;left:.05mm;top:.05mm;font-style:normal;font-size:6pt;font-weight:800;line-height:1;background:#fff;padding:.04mm .1mm;z-index:3}
+/* 사고견인 — 견 칸 왼쪽 위에 작은 사 (종이에서 한눈에 보이게 8pt) */
+.logtable td.act .mk .sa{position:absolute;left:.1mm;top:.1mm;font-style:normal;font-size:8pt;font-weight:900;line-height:1;background:#fff;padding:.02mm .1mm;z-index:3}
+/* 사(8pt)가 견을 가리지 않게 — 사고견인 칸에서만 견을 살짝 오른쪽 아래로 비킨다 */
+.logtable td.act .mk.has-sa{padding-left:1.5mm;padding-top:.5mm}
 .logtable td.act .strike{position:absolute;left:0;right:0;top:50%;height:0;border-top:.55pt solid #000;display:block}
 /* 페이지 맨 아래 합계 줄 */
 .logtable tfoot td{height:7.2mm;border-top:1pt solid #000}
@@ -6141,7 +6143,7 @@ var ChuldoCore = (function () {
       var on = acts.indexOf(l) >= 0;
       var isSago = on && !!r.accident && l === '견';
       return '<td class="act">' + (bare ? '<i class="strike"></i>' : '') +
-        '<span class="mk' + (on ? ' on' : '') + '">' +
+        '<span class="mk' + (on ? ' on' : '') + (isSago ? ' has-sa' : '') + '">' +
         (isSago ? '<i class="sa">사</i>' : '') + l + '</span></td>';
     }).join('');
     var memo = (r.jung ? '중시동' : (r.jungTasu ? '중타수' : (r.jungLock ? '중잠금' : ''))) +
