@@ -140,6 +140,25 @@ input:focus,textarea:focus{border-color:var(--acc);background:#fff;box-shadow:0 
 /* 중시동·중타수·중잠금 배지 — 방·타/수·잠 건수와 따로, 보라 톤 */
 .badge.jung{background:#efe9ff;border-color:#d8cdf7;color:#5a34c9}
 .badge.jung b{color:#5a34c9}
+/* 🔍 배지 터치 필터 — 배지를 누르면 그 항목 기록만, 같은 배지를 다시 누르면 전체.
+   0건 배지는 못 누르고(.badge:disabled), 켜 둔 배지는 진하게 표시한다(.active) */
+button.badge{font-family:inherit;line-height:1.35;cursor:pointer;-webkit-tap-highlight-color:transparent;
+  transition:transform .05s,background .12s,color .12s,border-color .12s,box-shadow .12s}
+button.badge:active{transform:scale(.95)}
+.badge:disabled{cursor:default;opacity:.42}
+.badge.active{background:#111c2b;border-color:#111c2b;color:#fff;box-shadow:0 0 0 2px rgba(17,28,43,.18)}
+.badge.active b{color:#ffd43b}
+.badge.sa.active{background:#b3261e;border-color:#b3261e;color:#fff;box-shadow:0 0 0 2px rgba(179,38,30,.22)}
+.badge.sa.active b{color:#fff}
+.badge.jung.active{background:#5a34c9;border-color:#5a34c9;color:#fff;box-shadow:0 0 0 2px rgba(90,52,201,.22)}
+.badge.jung.active b{color:#fff}
+/* 지금 걸러 보는 중이라는 안내 줄 — 목록 바로 위 */
+.actbar{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin:12px 0 2px;padding:9px 11px;
+  border-radius:12px;background:#eef2ff;border:1px solid #c3d0fb;font-size:13.5px;font-weight:700;color:#24345a}
+.actbar b{font-weight:900;color:#1f4bd8}
+.actbar .cn{color:#4a5568;font-weight:800}
+.actbar .clear{margin-left:auto;border:1px solid #b9c6f5;background:#fff;color:#1f4bd8;border-radius:9px;
+  padding:7px 11px;font-size:13px;font-weight:800;min-height:36px;font-family:inherit}
 
 /* ── 💰 예상 정산 ── */
 .settle{margin-top:14px;padding-top:12px;border-top:1px dashed var(--line2)}
@@ -728,6 +747,7 @@ html.need-lock body>.app,html.need-lock body>.tabbar{visibility:hidden!important
           잠금 설정은 <b>이 기기의 브라우저에만</b> 저장되고, 잠금을 풀면 구글 시트 백업·복원은 그대로 동작합니다.</p>
       </div>
     </details>
+    <div class="actbar" id="lActBar" hidden></div>
     <div id="lList"></div>
     <div class="card no-print">
       <div class="card-head"><h2>백업 · 내보내기</h2></div>
@@ -4447,7 +4467,7 @@ var ChuldoCore = (function () {
   var editId = null;
   var parsedTime = { date: '', time: '' };   /* 붙여넣기·화면 글자에서 읽은 접수 시각(HH:MM) */
   var BLOCKED = { keys: [] };   /* 🚫 삭제(취소)해서 다시 담지 않을 건 — chuldo_deleted_keys_v1 */
-  var ui = { tab: 'input', listFilter: '', printIns: '현대', listOrder: 'desc', listDay: '', listLong: false };
+  var ui = { tab: 'input', listFilter: '', printIns: '현대', listOrder: 'desc', listDay: '', listLong: false, actFilter: '' };
 
   /* ── 날짜 도우미 ── */
   function pad(n) { return (n < 10 ? '0' : '') + n; }
@@ -6009,6 +6029,28 @@ var ChuldoCore = (function () {
     toast(n + '건 차명을 4자 이하로 정리했습니다');
   }
 
+  /* 🔍 배지 터치 필터 — 배지 숫자(monthStats)와 목록 건수를 똑같이 맞추는 기준.
+     사고견인·중시동·중타수·중잠금은 일반 견·방·타수·잠과 섞지 않고 따로 센다. */
+  function actBadgeN(st, act) {
+    if (!st) return 0;
+    if (act === '사고견인') return st.accident || 0;
+    if (act === '중시동') return st.jung || 0;
+    if (act === '중타수') return st.jungTasu || 0;
+    if (act === '중잠금') return st.jungLock || 0;
+    return (st.counts && st.counts[act]) || 0;
+  }
+  function actMatch(r, act) {
+    if (!r || r.excluded || !act) return false;
+    if (act === '사고견인') return !!r.accident;
+    if (act === '중시동') return !!r.jung;
+    if (act === '중타수') return !!r.jungTasu;
+    if (act === '중잠금') return !!r.jungLock;
+    if (r.jung || r.jungTasu || r.jungLock) return false;
+    /* 사고견인 건은 견 배지에 들어가지 않는다(견 숫자와 같은 기준) */
+    if (act === '견') return !r.accident && (r.acts || []).indexOf('견') >= 0;
+    return (r.acts || []).indexOf(act) >= 0;
+  }
+
   function renderList() {
     var month = $('lMonth').value || monthNow();
     var filter = ui.listFilter;
@@ -6025,30 +6067,44 @@ var ChuldoCore = (function () {
       return C.isLongModel(r.model) && (!filter || r.ins === filter);
     });
     renderLongBar(longMode, longAll);
+    /* 🔍 고른 배지 항목이 지금 보는 달·보험사·날짜에 0건이면 자동으로 푼다
+       (긴 차명 보기는 달을 가리지 않으므로 앱 전체 기록으로 따진다) */
+    var actFilter = ui.actFilter || '';
+    if (actFilter && (longMode
+      ? !DATA.records.some(function (r) { return (!filter || r.ins === filter) && actMatch(r, actFilter); })
+      : !actBadgeN(st, actFilter))) {
+      actFilter = ''; ui.actFilter = '';
+    }
     var pool = longMode ? DATA.records : shown;
     var recs = pool.filter(function (r) {
-      return (!filter || r.ins === filter) && (!longMode || C.isLongModel(r.model));
+      return (!filter || r.ins === filter) && (!longMode || C.isLongModel(r.model)) &&
+        (!actFilter || actMatch(r, actFilter));
     }).sort(function (a, b) {
       /* 날짜는 최근 날이 위, 같은 날짜 안은 인쇄와 같은 순서(과거→나중) */
       if (a.date !== b.date) return a.date < b.date ? 1 : -1;
       return C.sortAsc(a, b);
     });
 
+    /* 🔍 배지마다 누를 수 있게 — 0건(.zero)은 못 누르고, 켜 둔 배지는 .active */
+    var actBtn = function (act, cls, title) {
+      var n = actBadgeN(st, act);
+      var on = actFilter === act;
+      return '<button type="button" class="badge' + (cls ? ' ' + cls : '') + (n ? '' : ' zero') +
+        (on ? ' active' : '') + '" data-actf="' + esc(act) + '" aria-pressed="' + (on ? 'true' : 'false') + '"' +
+        (n ? '' : ' disabled aria-disabled="true"') +
+        (title ? ' title="' + esc(title) + '"' : '') +
+        '>' + act + ' <b>' + n + '</b></button>';
+    };
     var badges = ACTIONS.map(function (a) {
-      var n = st.counts[a] || 0;
-      var html = '<span class="badge' + (n ? '' : ' zero') + '">' + a + ' <b>' + n + '</b></span>';
       /* 견 바로 뒤에 사고견인 배지를 붉게 따로 — 견 건수와 섞이지 않는다 */
-      if (a === '견') {
-        var na = st.accident || 0;
-        html += '<span class="badge sa' + (na ? '' : ' zero') + '" title="사고견인 — 인쇄할 때 견 칸 왼쪽 위에 작은 사가 붙는 건">사고견인 <b>' + na + '</b></span>';
-      }
-      return html;
+      return actBtn(a) + (a === '견'
+        ? actBtn('사고견인', 'sa', '사고견인 — 인쇄할 때 견 칸 왼쪽 위에 작은 사가 붙는 건') : '');
     }).join('');
     /* 중시동·중타수·중잠금 — 방·타/수·잠과 섞지 않고 각각 따로 */
-    [['중시동', st.jung], ['중타수', st.jungTasu], ['중잠금', st.jungLock]].forEach(function (j) {
-      badges += '<span class="badge jung' + (j[1] ? '' : ' zero') + '" title="' + j[0] +
-        ' — 인쇄할 때 기타(입고지)에 ' + j[0] + ' 로 찍히고 가로줄이 그어지는 건">' + j[0] + ' <b>' + (j[1] || 0) + '</b></span>';
-    });
+    [['중시동', '중형차 시동 완료 — 인쇄할 때 기타(입고지)에 중시동으로 찍히고 가로줄이 그어지는 건'],
+      ['중타수', '중형 타이어 작업 — 인쇄할 때 기타(입고지)에 중타수로 찍히고 가로줄이 그어지는 건'],
+      ['중잠금', '화물 잠금장치 해제 — 인쇄할 때 기타(입고지)에 중잠금으로 찍히고 가로줄이 그어지는 건']]
+      .forEach(function (j) { badges += actBtn(j[0], 'jung', j[1]); });
     var settle = C.monthSettle(shown, month, filter, DATA.settings.prices);
 
     $('lStatsCard').innerHTML =
@@ -6059,13 +6115,27 @@ var ChuldoCore = (function () {
       (st.excluded ? '<p class="note">🚫 이관/취소 ' + st.excluded + '건 제외 — 위 건수와 인쇄 합계에 들어가지 않았습니다.</p>' : '') +
       settleHTML(settle);
 
+    /* 🔍 지금 어떤 항목만 보는지 — 목록 바로 위에 알리고 [전체 보기]로 바로 풀게 */
+    var actbar = $('lActBar');
+    if (actbar) {
+      if (!actFilter) { actbar.hidden = true; actbar.innerHTML = ''; }
+      else {
+        actbar.hidden = false;
+        actbar.innerHTML = '🔍 <b>' + esc(actFilter) + '</b> 항목만 보는 중 ' +
+          '<span class="cn">(' + recs.length + '건)</span>' +
+          '<button type="button" class="clear" id="lActClear">전체 보기</button>';
+      }
+    }
+
     if (!recs.length) {
-      $('lList').innerHTML = '<div class="empty-msg">' + (longMode
-        ? '4자를 넘는 차명이 없습니다.<br>‘전체’를 누르면 목록을 봅니다.'
-        : (day
-          ? parseInt(day.slice(5, 7), 10) + '월 ' + parseInt(day.slice(8, 10), 10) + '일' +
-            (filter ? ' ' + esc(filter) : '') + ' 기록이 없습니다.<br>위에서 <b>전체</b>를 누르면 이 달 전체를 봅니다.'
-          : '이 달 기록이 없습니다.<br>‘입력’ 탭에서 문자를 붙여넣어 저장해 보세요.')) + '</div>';
+      $('lList').innerHTML = '<div class="empty-msg">' + (actFilter
+        ? '🔍 ‘' + esc(actFilter) + '’ 기록이 없습니다.<br>위 <b>[전체 보기]</b>를 누르면 전체 목록으로 돌아갑니다.'
+        : (longMode
+          ? '4자를 넘는 차명이 없습니다.<br>‘전체’를 누르면 목록을 봅니다.'
+          : (day
+            ? parseInt(day.slice(5, 7), 10) + '월 ' + parseInt(day.slice(8, 10), 10) + '일' +
+              (filter ? ' ' + esc(filter) : '') + ' 기록이 없습니다.<br>위에서 <b>전체</b>를 누르면 이 달 전체를 봅니다.'
+            : '이 달 기록이 없습니다.<br>‘입력’ 탭에서 문자를 붙여넣어 저장해 보세요.'))) + '</div>';
     } else {
       var byDate = {};
       recs.forEach(function (r) { (byDate[r.date] = byDate[r.date] || []).push(r); });
@@ -7268,6 +7338,23 @@ var ChuldoCore = (function () {
       renderList();
     });
     $('btnModelFix').addEventListener('click', onFixLongModels);
+    /* 🔍 배지 터치 필터 — 배지를 누르면 그 항목만, 같은 배지를 다시 누르면 전체.
+       (#lStatsCard 는 다시 그려질 뿐 요소는 그대로라 한 번만 붙이면 된다) */
+    $('lStatsCard').addEventListener('click', function (e) {
+      var b = e.target.closest('button[data-actf]');
+      if (!b || b.disabled) return;
+      var act = b.getAttribute('data-actf') || '';
+      ui.actFilter = (ui.actFilter === act) ? '' : act;
+      renderList();
+      /* 눌러서 걸렸을 때는 목록이 바로 보이게 안내 줄로 살짝 내려 준다 */
+      var bar = $('lActBar');
+      if (bar && !bar.hidden && bar.scrollIntoView) bar.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    });
+    /* 🔍 안내 줄의 [전체 보기] */
+    $('lActBar').addEventListener('click', function (e) {
+      var b = e.target.closest('button'); if (!b) return;
+      if (b.id === 'lActClear') { ui.actFilter = ''; renderList(); }
+    });
     $('lList').addEventListener('click', function (e) {
       var btn = e.target.closest('button[data-act]'); if (!btn) return;
       var rec = btn.closest('.rec'); if (!rec) return;
@@ -7429,6 +7516,44 @@ var ChuldoCore = (function () {
     get form() { return form; },
     save: onSave, setTab: setTab, renderList: renderList, renderPrint: renderPrint,
     setListOrder: setListOrder, get listOrder() { return ui.listOrder; },
+    /* 🔍 배지 터치 필터 (검증·복구용) */
+    act: {
+      get filter() { return ui.actFilter || ''; },
+      set: function (a) { ui.actFilter = a || ''; renderList(); return ui.actFilter; },
+      /* 실제 배지를 눌러 본다 — 0건·없는 배지는 누르지 않는다 */
+      press: function (a) {
+        var all = document.querySelectorAll('#lStatsCard button[data-actf]');
+        for (var i = 0; i < all.length; i++) {
+          if (all[i].getAttribute('data-actf') === a) {
+            if (all[i].disabled) return 'disabled';
+            all[i].click();
+            return ui.actFilter;
+          }
+        }
+        return 'nobadge';
+      },
+      match: actMatch,
+      badges: function () {
+        var out = {};
+        Array.prototype.forEach.call(document.querySelectorAll('#lStatsCard button[data-actf]'), function (b) {
+          var bb = b.querySelector('b');
+          out[b.getAttribute('data-actf')] = {
+            n: bb ? (parseInt(bb.textContent, 10) || 0) : 0,
+            disabled: !!b.disabled, active: b.classList.contains('active')
+          };
+        });
+        return out;
+      },
+      rows: function () {
+        return Array.prototype.map.call(document.querySelectorAll('#lList .rec'), function (el) {
+          return el.getAttribute('data-id');
+        });
+      },
+      bar: function () {
+        var b = $('lActBar');
+        return b ? { hidden: !!b.hidden, text: b.textContent.replace(/\s+/g, ' ').trim() } : null;
+      }
+    },
     parse: runParse, clear: clearForm, readForm: readForm, todayStr: todayStr,
     importInboxText: addInboxRecords, autoRegister: autoRegisterFromUrl, hideBanner: hideBanner,
     importJson: importJSON,
