@@ -5946,21 +5946,18 @@ var ChuldoCore = (function () {
 
   /* ── 목록 ── */
   /* ✂️ 차명 줄 — 4자를 넘는 긴 차명이 몇 건인지, 정리 버튼을 보일지 */
-  function renderLongBar(longMode, longMonth, longAll) {
-    var n = $('lLongN'); if (n) n.textContent = String(longMonth.length);
-    var btn = $('btnModelFix'); if (btn) btn.hidden = !(longMode && longMonth.length);
+  function renderLongBar(longMode, longAll) {
+    var n = $('lLongN'); if (n) n.textContent = String(longAll.length);
+    var btn = $('btnModelFix'); if (btn) btn.hidden = !(longMode && longAll.length);
     var info = $('lLongInfo'); if (!info) return;
     info.hidden = !longMode;
     if (!longMode) return;
-    var all = longAll.length;
-    if (!longMonth.length) {
-      info.innerHTML = '이 달에는 4자를 넘는 차명이 없습니다.' +
-        (all ? ' 다른 달 기록에 <b>' + all + '건</b> 있습니다.' : '');
+    if (!longAll.length) {
+      info.innerHTML = '앱에 있는 기록 중 4자를 넘는 차명이 없습니다.';
       return;
     }
-    info.innerHTML = '이 달 긴 차명 <b>' + longMonth.length + '건</b>' +
-      (all > longMonth.length ? ' · 앱 전체(지난달 포함) <b>' + all + '건</b>' : '') + ' — 빨간 글씨가 원래 적힌 차명, 초록은 바뀔 차명입니다.<br>' +
-      '✂️ <b>4자로 정리</b>를 누르면 바뀔 이름을 먼저 보여 준 뒤 앱에 있는 긴 차명을 모두 바꾸고 구글 시트에도 보냅니다. 한 건만 고치려면 그 건의 <b>수정</b>을 누르세요.';
+    info.innerHTML = '앱에 있는 긴 차명 <b>' + longAll.length + '건</b> (달 상관없이) — 빨간 글씨가 원래 적힌 차명, 초록은 바뀔 차명입니다.<br>' +
+      '✂️ <b>4자로 정리</b>를 누르면 바뀔 이름을 먼저 보여 준 뒤 모두 바꾸고 구글 시트에도 보냅니다. 한 건만 고치려면 그 건의 <b>수정</b>을 누르세요.';
   }
 
   /* ✂️ 긴 차명(5자 이상)을 4자 이하로 한 번에 정리 — 바뀔 이름을 먼저 보여 주고 확인받는다 */
@@ -6004,13 +6001,13 @@ var ChuldoCore = (function () {
     renderDateBar(month, day, monthRecs, filter);
     var shown = day ? monthRecs.filter(function (r) { return r.date === day; }) : monthRecs;
     var st = C.monthStats(shown, month, filter);
-    /* ✂️ 긴 차명(5자 이상) — 이 달/보험사 기준 몇 건인지, 앱 전체(지난달 포함) 몇 건인지 */
+    /* ✂️ 긴 차명(5자 이상) — 달을 가리지 않고 앱에 있는 것을 다 찾아 본다 */
     var longMode = !!ui.listLong;
-    var monthIns = monthRecs.filter(function (r) { return !filter || r.ins === filter; });
-    var longMonth = monthIns.filter(function (r) { return C.isLongModel(r.model); });
-    var longAll = DATA.records.filter(function (r) { return C.isLongModel(r.model); });
-    renderLongBar(longMode, longMonth, longAll);
-    var pool = longMode ? monthRecs : shown;
+    var longAll = DATA.records.filter(function (r) {
+      return C.isLongModel(r.model) && (!filter || r.ins === filter);
+    });
+    renderLongBar(longMode, longAll);
+    var pool = longMode ? DATA.records : shown;
     var recs = pool.filter(function (r) {
       return (!filter || r.ins === filter) && (!longMode || C.isLongModel(r.model));
     }).sort(function (a, b) {
@@ -6038,7 +6035,7 @@ var ChuldoCore = (function () {
 
     if (!recs.length) {
       $('lList').innerHTML = '<div class="empty-msg">' + (longMode
-        ? '이 달에는 4자를 넘는 차명이 없습니다.<br>‘전체’를 누르면 이 달 전체를 봅니다.'
+        ? '4자를 넘는 차명이 없습니다.<br>‘전체’를 누르면 목록을 봅니다.'
         : (day
           ? parseInt(day.slice(5, 7), 10) + '월 ' + parseInt(day.slice(8, 10), 10) + '일' +
             (filter ? ' ' + esc(filter) : '') + ' 기록이 없습니다.<br>위에서 <b>전체</b>를 누르면 이 달 전체를 봅니다.'
