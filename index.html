@@ -3710,10 +3710,10 @@ var ChuldoCore = (function () {
       if (ins && r.ins !== ins) return;
       if (r.excluded) { excluded++; return; }
       total++;
-      if (r.jung) jung++;
-      if (r.jungTasu) jungTasu++;
-      if (r.jungLock) jungLock++;
       if (r.accident) accident++;
+      if (r.jung) { jung++; return; }
+      if (r.jungTasu) { jungTasu++; return; }
+      if (r.jungLock) { jungLock++; return; }
       /* 사고견인은 견 칸에 사 표시가 붙은 한 건 — 견 건수에 섞지 않고 accident 로 따로 센다.
          (견 1건 + 사고견인 1건이면 counts['견']=1, accident=1, total=2) */
       applyAccident(r.acts || [], r.accident).forEach(function (a) {
@@ -6217,16 +6217,12 @@ var ChuldoCore = (function () {
     }
     var r = row.rec;
     var bare = !!(r.jung || r.jungTasu || r.jungLock);   /* 조치 12칸을 쓰지 않는 건(중시동·중타수·중잠금) */
-    /* 중시동은 방, 중타수는 타/수, 중잠금은 잠 칸 — 가로줄과 함께 동그라미도 찍는다.
-       (건수는 예전처럼 jung·jungTasu·jungLock 으로만 따로 세고 방·타/수·잠 합계에는 넣지 않는다) */
-    var bareKey = r.jung ? '방' : (r.jungTasu ? '타/수' : (r.jungLock ? '잠' : ''));
     var acts = bare ? [] : C.applyAccident(r.acts || [], r.accident);
     var cells = ACTIONS.map(function (l) {
       var on = acts.indexOf(l) >= 0;
       var isSago = on && !!r.accident && l === '견';
-      var bareOn = bare && l === bareKey;
       return '<td class="act">' + (bare ? '<i class="strike"></i>' : '') +
-        '<span class="mk' + (on || bareOn ? ' on' : '') + (isSago ? ' has-sa' : '') + '">' +
+        '<span class="mk' + (on ? ' on' : '') + (isSago ? ' has-sa' : '') + '">' +
         (isSago ? '<i class="sa">사</i>' : '') + l + '</span></td>';
     }).join('');
     var memo = (r.jung ? '중시동' : (r.jungTasu ? '중타수' : (r.jungLock ? '중잠금' : ''))) +
